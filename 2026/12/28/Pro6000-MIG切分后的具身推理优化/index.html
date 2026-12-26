@@ -1,0 +1,383 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>Pro 6000 做 MIG 切分后的具身推理优化 | 李广明的技术博客</title><meta name="author" content="李广明"><meta name="copyright" content="李广明"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#ffffff"><meta name="description" content="一张 RTX PRO 6000 切成四个 MIG 硬分区给四台 VM 跑具身模型，做了哪些优化、拿到多少收益、排查思路是什么。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Pro 6000 做 MIG 切分后的具身推理优化">
+<meta property="og:url" content="https://bsligm.zone/2026/12/28/Pro6000-MIG%E5%88%87%E5%88%86%E5%90%8E%E7%9A%84%E5%85%B7%E8%BA%AB%E6%8E%A8%E7%90%86%E4%BC%98%E5%8C%96/index.html">
+<meta property="og:site_name" content="李广明的技术博客">
+<meta property="og:description" content="一张 RTX PRO 6000 切成四个 MIG 硬分区给四台 VM 跑具身模型，做了哪些优化、拿到多少收益、排查思路是什么。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://bsligm.zone/img/cover/pro6000-mig.jpg">
+<meta property="article:published_time" content="2026-12-28T06:10:00.000Z">
+<meta property="article:modified_time" content="2026-12-26T13:10:05.012Z">
+<meta property="article:author" content="李广明">
+<meta property="article:tag" content="MIG">
+<meta property="article:tag" content="Proxmox VE">
+<meta property="article:tag" content="RTX PRO 6000">
+<meta property="article:tag" content="具身智能">
+<meta property="article:tag" content="系统运维">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://bsligm.zone/img/cover/pro6000-mig.jpg"><link rel="shortcut icon" href="/img/logo.png"><link rel="canonical" href="https://bsligm.zone/2026/12/28/Pro6000-MIG%E5%88%87%E5%88%86%E5%90%8E%E7%9A%84%E5%85%B7%E8%BA%AB%E6%8E%A8%E7%90%86%E4%BC%98%E5%8C%96/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="preconnect" href="//busuanzi.ibruce.info"/><link rel="stylesheet" href="/css/index.css?v=1.1.3"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@7.1.0/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!true && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        const metaColor = document.querySelector('meta[name="theme-color"]')
+        if (metaColor !== null) metaColor.setAttribute('content', '#0d0d0d')
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        const metaColor = document.querySelector('meta[name="theme-color"]')
+        if (metaColor !== null) metaColor.setAttribute('content', '#ffffff')
+      }
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      // 'auto' 解析：优先跟随系统配色；系统无明确偏好（或 autoChangeMode===2 强制时间）时按时间段回退
+      const resolveAutoTheme = () => {
+        if (0 !== 2) {
+          if (window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark'
+          if (window.matchMedia('(prefers-color-scheme: light)').matches) return 'light'
+        }
+        const hour = new Date().getHours()
+        return (hour <= 6 || hour >= 18) ? 'dark' : 'light'
+      }
+      btf.resolveAutoTheme = resolveAutoTheme
+
+      // 应用某个保存值并返回实际生效的 'dark' / 'light'
+      const applyThemeMode = mode => {
+        const real = (mode === 'light' || mode === 'dark') ? mode : resolveAutoTheme()
+        real === 'dark' ? activateDarkMode() : activateLightMode()
+        return real
+      }
+      btf.applyThemeMode = applyThemeMode
+
+      applyThemeMode(saveToLocal.get('theme'))
+    
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml","preload":true,"top_n_per_article":3,"unescape":false,"pagination":{"enable":false,"hitsPerPage":8},"languages":{"hits_empty":"未找到符合您查询的内容：${query}","hits_stats":"共找到 ${hits} 篇文章"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: '复制成功',
+    error: '复制失败',
+    noSupport: '浏览器不支持'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: '刚刚',
+    min: '分钟前',
+    hour: '小时前',
+    day: '天前',
+    month: '个月前'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.13.0/dist/infinitegrid.min.js',
+    buttonText: '加载更多'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: true,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: true
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'Pro 6000 做 MIG 切分后的具身推理优化',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><meta name="generator" content="Hexo 8.1.2"><link rel="alternate" href="/atom.xml" title="李广明的技术博客" type="application/atom+xml">
+</head><body><a class="skip-to-content" href="#content-inner">跳转到主要内容</a><div id="loading-box"><div class="loading-stage"><div class="loading-ring" aria-hidden="true"><div class="ring-arc"></div></div><div class="loading-word">李广明的技术博客</div></div></div><script>(()=>{
+  const $loadingBox = document.getElementById('loading-box')
+  const $body = document.body
+  const preloader = {
+    endLoading: () => {
+      if ($loadingBox.classList.contains('loaded')) return
+      $body.style.overflow = ''
+      $loadingBox.classList.add('loaded')
+    },
+    initLoading: () => {
+      $body.style.overflow = 'hidden'
+      $loadingBox.classList.remove('loaded')
+    }
+  }
+
+  preloader.initLoading()
+
+  if (document.readyState === 'complete') {
+    preloader.endLoading()
+  } else {
+    window.addEventListener('load', preloader.endLoading)
+    setTimeout(preloader.endLoading, 7000)
+  }
+
+  if (true) {
+    btf.addGlobalFn('pjaxSend', preloader.initLoading, 'preloader_init')
+    btf.addGlobalFn('pjaxComplete', preloader.endLoading, 'preloader_end')
+  }
+})()</script><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus"><div class="avatar-img text-center"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/img/avatar.jpg" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar"/></div><div class="site-data text-center"><a href="/archives/"><div class="headline">文章</div><div class="length-num">29</div></a><a href="/tags/"><div class="headline">标签</div><div class="length-num">76</div></a><a href="/categories/"><div class="headline">分类</div><div class="length-num">16</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> 首页</span></a></div><div class="menus_item"><a class="site-page" href="/archives/"><i class="fa-fw fas fa-archive"></i><span> 归档</span></a></div><div class="menus_item"><a class="site-page" href="/categories/"><i class="fa-fw fas fa-folder-open"></i><span> 分类</span></a></div><div class="menus_item"><a class="site-page" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> 标签</span></a></div><div class="menus_item"><a class="site-page" href="/friends/"><i class="fa-fw fas fa-link"></i><span> 友链</span></a></div><div class="menus_item"><a class="site-page" href="/about/"><i class="fa-fw fas fa-user"></i><span> 关于</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="not-top-img fixed" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img class="site-icon" no-lazyload src="/img/logo.png" alt="Logo"><span class="site-name">李广明的技术博客</span></a><a class="nav-page-title" href="/"><span class="site-name">Pro 6000 做 MIG 切分后的具身推理优化</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  返回首页</span></span></a></span><div id="menus"><div id="search-button"><span class="site-page social-icon search"><i class="fas fa-search fa-fw"></i><span> 搜索</span></span></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> 首页</span></a></div><div class="menus_item"><a class="site-page" href="/archives/"><i class="fa-fw fas fa-archive"></i><span> 归档</span></a></div><div class="menus_item"><a class="site-page" href="/categories/"><i class="fa-fw fas fa-folder-open"></i><span> 分类</span></a></div><div class="menus_item"><a class="site-page" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> 标签</span></a></div><div class="menus_item"><a class="site-page" href="/friends/"><i class="fa-fw fas fa-link"></i><span> 友链</span></a></div><div class="menus_item"><a class="site-page" href="/about/"><i class="fa-fw fas fa-user"></i><span> 关于</span></a></div></div><div id="toggle-menu"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></div></div></nav></header><main class="layout" id="content-inner"><div class="nc" id="post"><header class="post-top"><div class="post-cover"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/img/cover/pro6000-mig.jpg" alt="Pro 6000 做 MIG 切分后的具身推理优化" loading="eager" fetchpriority="high" decoding="async" onerror="this.parentNode.style.display='none'"></div><div id="post-info"><h1 class="post-title">Pro 6000 做 MIG 切分后的具身推理优化</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">发表于</span><time class="post-meta-date-created" datetime="2026-12-28T06:10:00.000Z" title="发表于 2026-12-28 14:10:00">2026-12-28</time><span class="post-meta-separator">|</span><i class="fas fa-history fa-fw post-meta-icon"></i><span class="post-meta-label">更新于</span><time class="post-meta-date-updated" datetime="2026-12-26T13:10:05.012Z" title="更新于 2026-12-26 21:10:05">2026-12-26</time></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/%E7%B3%BB%E7%BB%9F%E8%BF%90%E7%BB%B4/">系统运维</a><i class="fas fa-angle-right post-meta-separator"></i><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/%E7%B3%BB%E7%BB%9F%E8%BF%90%E7%BB%B4/%E5%9F%BA%E7%A1%80%E8%AE%BE%E6%96%BD/">基础设施</a></span></div><div class="meta-secondline"><span class="post-meta-separator">|</span><span class="post-meta-wordcount"><i class="far fa-file-word fa-fw post-meta-icon"></i><span class="post-meta-label">总字数:</span><span class="word-count">1.9k</span><span class="post-meta-separator">|</span><i class="far fa-clock fa-fw post-meta-icon"></i><span class="post-meta-label">阅读时长:</span><span>6分钟</span></span><span class="post-meta-separator">|</span><span class="post-meta-pv-cv" id="" data-flag-title=""><i class="far fa-eye fa-fw post-meta-icon"></i><span class="post-meta-label">浏览量:</span><span id="busuanzi_value_page_pv"><i class="fa-solid fa-spinner fa-spin"></i></span></span></div></div></div></header><div class="post-body"><article class="container post-content" id="article-container"><p>宿主是公司的 pro6k，八张 RTX PRO 6000 Blackwell Server Edition，双 Xeon Gold 6530 共 64 核 128 线程，约 503 GiB 内存，跑 Proxmox VE 并在双节点集群里。边缘推理原本一台 VM 独占一张卡，四台就是四张卡。目标是让一台卡带四台。</p>
+<h2 id="切分做了什么"><a href="#切分做了什么" class="headerlink" title="切分做了什么"></a>切分做了什么</h2><p>选中的是 GPU7，八张里唯一启用 MIG 的一张，PCIe 地址 <code>0000:d0:00.0</code>，位于 NUMA 节点 1，GPU UUID <code>GPU-f9503d52-0a00-633f-4ff0-dbe9e4f3499c</code>。这张卡是 10 月 26 日从 VM667 移交给 VM605 的，所以后续的 MIG 切分不涉及再停 VM667 取卡。</p>
+<p>切分规格是四个独立的 MIG 硬分区，每区 <code>MIG 1g.24gb+gfx</code>，profile ID 47，每区一个计算实例 ID 0。对应的 vGPU 规格是 DC-1-24Q / type1561，不是原来的普通分时 DC-24Q / type1534，更不是每台独占整张 96Q。四台 VM605 到 608 各拿一个分区，分别落在 GPU 实例 3/4/5/6，放置位置 0:3 / 3:3 / 6:3 / 9:3，各 16 vCPU、32 GiB、balloon 关、CPU 模式 host。</p>
+<p>核对锚点不是 GPU 索引而是 PF 与 GPU UUID，因为枚举顺序会变。sysfs 逐 VF 回读 <code>current_vgpu_type</code> 均为 1561，与 <code>nvidia-smi</code> 实例列表、宿主 VM 配置、活动 vGPU 所属 VM 和来宾许可五处互相印证。</p>
+<p>这张卡上其余七张的状态是 MIG 关闭：GPU0 到 3 各带一张 VM601 到 604（96Q / type1543），GPU4 到 6 是 VM667 的三张。</p>
+<h2 id="三阶段的性能阶梯"><a href="#三阶段的性能阶梯" class="headerlink" title="三阶段的性能阶梯"></a>三阶段的性能阶梯</h2><p>时间线是连续的三个阶段，不能把中间态当成交付规格。</p>
+<p>第一阶段，VM605 独占整张 96Q。第二阶段，11 月 6 日改成普通四份 24Q 分时。第三阶段，11 月 7 日改成 MIG 硬分区。</p>
+<p>普通 24Q 四路连续调用的均值约 204.4 到 204.6 毫秒。换成 MIG 后，四路连续调用（无请求间隔，每台 1024 个有效样本）的结果是：</p>
+<table>
+<thead>
+<tr>
+<th>虚拟机</th>
+<th align="right">均值</th>
+<th align="right">P95</th>
+<th align="right">P99</th>
+<th align="right">最慢</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>VM605</td>
+<td align="right">114.749</td>
+<td align="right">117.387</td>
+<td align="right">119.298</td>
+<td align="right">136.169</td>
+</tr>
+<tr>
+<td>VM606</td>
+<td align="right">114.778</td>
+<td align="right">116.891</td>
+<td align="right">118.030</td>
+<td align="right">133.382</td>
+</tr>
+<tr>
+<td>VM607</td>
+<td align="right">115.372</td>
+<td align="right">118.874</td>
+<td align="right">121.729</td>
+<td align="right">125.532</td>
+</tr>
+<tr>
+<td>VM608</td>
+<td align="right">115.946</td>
+<td align="right">118.077</td>
+<td align="right">121.406</td>
+<td align="right">136.905</td>
+</tr>
+</tbody></table>
+<p>每 640 毫秒四路同步发起的另一组（每台 768 样本）均值 120.4 到 126.9 毫秒，P95 125.8 到 148.2 毫秒，最慢到 193.202 毫秒。</p>
+<p>所以从分时到硬分区，均值从约 204 降到约 115 毫秒，接近减半。这是这轮最大的一笔收益。</p>
+<h2 id="NUMA-本地性那笔优化"><a href="#NUMA-本地性那笔优化" class="headerlink" title="NUMA 本地性那笔优化"></a>NUMA 本地性那笔优化</h2><p>另一条独立的线在 VM601 上。排查发现首块 GPU 在 NUMA 节点 0，而 VM601 的 16 GiB 主 RAM 有 99.98779% 落在节点 1，是跨节点访问。宿主当时已是 performance 调频，所以调频不是可修项。</p>
+<p>只改了三个字段：<code>affinity=0-31,64-95</code>、<code>numa=1</code>、<code>numa0=cpus=0-7,hostnodes=0,memory=16384,policy=bind</code>。保留 8 vCPU、16 GiB、首物理 GPU 的 DC-96Q，正常关机启动一次，不做强制停止或回退。改后实测主 RAM 全部在节点 0，采集到的 QEMU、vCPU 与辅助线程都受节点 0 的 CPU 池约束。</p>
+<p>固定真实离线输入、同 checkpoint 与参数，每轮预热 8 次、有效 64 次、640 毫秒节拍，改前改后各两轮，合并 128 样本：均值 202.2417 到 193.0814 毫秒，改善 9.16 毫秒即 4.53%；P95 210.5917 到 199.8442 毫秒，改善 10.75 毫秒即 5.10%；P99 223.7353 到 215.7603 毫秒，但 B2 有 253.0971 毫秒尖峰且 P99 高于 A2，所以不宣称尾延迟收敛。追加独立 256 次稳态复验，均值 190.67、P50 190.11、P95 193.48、P99 211.32、最大 235.63 毫秒，独立复算过原始样本。</p>
+<p>权重、输入、源码、配置、依赖与参数指纹一致，三个检查点每次 22200 个原始数值与四轮 A/B 的最大绝对误差为 0。</p>
+<p>这条优化没有拆因子：CPU 池与 RAM 绑定是同时改的，A 到 B 的顺序实验也没做反向复测，所以不能承诺恢复历史的 170 毫秒。收益也不来自 CPU 频率——四轮对称稳态片段的物理 CPU 活动均频约 2.69 GHz，GPU 带载 Gen5 x16，温度 41 到 45 摄氏度。</p>
+<h2 id="排查思路"><a href="#排查思路" class="headerlink" title="排查思路"></a>排查思路</h2><p>第一步是找瓶颈在哪一层，而不是先动参数。四路同时跑时先看每台是否真的在推进：23 次进度快照里四个独立进程都在 running 并推进迭代，这证明并发调度没有把某台饿死，但不等于硬件分区同时执行。</p>
+<p>第二步是确认并发窗口。两个共同有效窗口各约 52.2 秒，四条 policy 调用区间的交集均约 99.8%，首次起跑记录差 0.207 与 0.354 毫秒。没有这个交集，四路的数字就没有可比性。</p>
+<p>第三步是把”是不是频率或降频”这类假设逐个证伪。宿主已是 performance；物理 CPU 活动均频四轮都是约 2.69 GHz；GPU 温度没有到限速区间。所以收益不来自频率。</p>
+<p>第四步是把数值差异查到底。普通 24Q 到 MIG 的原始动作张量最大绝对差是 0.015625。这个数不能直接当物理控制误差接受，必须由研发核后处理后的实际控制量、关节与轨迹容差。</p>
+<p>第五步是排除监控造成的误判。MIG 实例不支持传统的全卡利用率等三类可选指标，11 月 16 日按设备能力把这三类从监控里排除，保留许可、显存和受支持的指标。不能把”不支持”灌成 0，也不能仅因为这些可选值是 N/A 就判 MIG 故障。</p>
+<p>第六步是收尾核验而不是只看基准数字。GPU Licensed、SSH、Guest Agent、eval-agent 正常、cloud-init done、来宾 failed units 为空、未见本次的来宾 OOM 或 Xid；模型基准结束后 GPU 计算进程为空，监控全部退出。</p>
+<h2 id="哪些是突破，哪些不是"><a href="#哪些是突破，哪些不是" class="headerlink" title="哪些是突破，哪些不是"></a>哪些是突破，哪些不是</h2><p>是突破的部分：一张 96 GB 的卡用四个 MIG 硬分区带四台 VM，均值从分时的约 204 毫秒降到约 115 毫秒；跨节点内存这个具体问题被定位并修掉，P95 有 5.10% 的实测改善；监控规格按 MIG 能力对齐，不再产生假故障。</p>
+<p>不是突破的部分要说清：四台的 eval-agent 当时都是 disabled 或 inactive，没有自动接回机器人；期望宏 0 是有记录的计划停止，不是业务健康结论。161 的历史均值 104.86 毫秒来自动态真实业务，不是本轮同条件对照。0.015625 的张量差不等于生产质量通过。整卡重启未测，冷启动与灾难恢复未做，真实四路闭环与动作质量未验。</p>
+<p>历史踩过的坑也留着：11 月 12 日的 32 GiB 扩容遇到过 NUMA 容量不足、VFIO 锁页触发大页整理、错误 VF 重绑产生的异常，最初的失败没有完整栈，所以没有把全部失败强归单一原因。启停时仍有 vGPU 清理与 VFIO/BAR dma-buf 告警，历史成功启动也出现过，本轮未修。</p>
+<h2 id="还没闭合的"><a href="#还没闭合的" class="headerlink" title="还没闭合的"></a>还没闭合的</h2><p>正式机器人端到端复测、长期尾延迟、物理核独占与 SMT 隔离、实际 vGPU 时间片、官方完整支持矩阵、跨 NUMA 性能复测，以及研发侧的 CUDA Graph 与接收进程隔离，都还没做。历史固定物理核心候选没有稳定收益已撤销，四台目前都没有物理核独占。扩内存或加 vCPU 也不自动等于推理更快。</p>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>文章作者: </span><span class="post-copyright-info"><a href="https://bsligm.zone">李广明</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>文章链接: </span><span class="post-copyright-info"><a href="https://bsligm.zone/2026/12/28/Pro6000-MIG%E5%88%87%E5%88%86%E5%90%8E%E7%9A%84%E5%85%B7%E8%BA%AB%E6%8E%A8%E7%90%86%E4%BC%98%E5%8C%96/">https://bsligm.zone/2026/12/28/Pro6000-MIG切分后的具身推理优化/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>版权声明: </span><span class="post-copyright-info">本博客所有文章除特别声明外，均采用 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener noreferrer">CC BY-NC-SA 4.0</a> 许可协议。转载请注明来源 <a href="https://bsligm.zone" target="_blank" rel="noopener noreferrer">李广明的技术博客</a>！</span></div></div><div class="tag_share"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/MIG/">MIG</a><a class="post-meta__tags" href="/tags/RTX-PRO-6000/">RTX PRO 6000</a><a class="post-meta__tags" href="/tags/Proxmox-VE/">Proxmox VE</a><a class="post-meta__tags" href="/tags/%E5%85%B7%E8%BA%AB%E6%99%BA%E8%83%BD/">具身智能</a><a class="post-meta__tags" href="/tags/%E7%B3%BB%E7%BB%9F%E8%BF%90%E7%BB%B4/">系统运维</a></div><div class="post-share"><div class="social-share" data-image="/img/cover/pro6000-mig.jpg" data-sites="facebook,x,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.6/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.6/sharejs/dist/js/social-share.min.js" defer></script></div></div><nav class="pagination-post" id="pagination"><a class="pagination-related full-width" href="/2026/12/28/AIDC%E4%BA%A4%E4%BB%98%E7%9A%84%E6%97%A0%E6%8D%9F%E7%BD%91%E7%BB%9C%E4%B8%A4%E7%A7%8D%E6%96%B9%E6%A1%88%E4%B8%8E%E5%8F%AF%E8%B0%83%E9%A1%B9/" title="AIDC 交付的无损网络两种方案与可调项"><img class="cover" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/img/cover/lossless-network.jpg" onerror="onerror=null;src='/img/404.jpg'" alt="cover of next post" decoding="async" loading="lazy"><div class="info text-right"><div class="info-1"><div class="info-item-1">下一篇</div><div class="info-item-2">AIDC 交付的无损网络两种方案与可调项</div></div><div class="info-2"><div class="info-item-1">无损网络有两条实现路径：InfiniBand 与 RoCE v2。前者是整套自有链路层与网络层，后者跑在以太网上靠 PFC 与 ECN 造出无损。选择的第一判据不是性能，是谁能改。厂商限定越多的方案，个人和小团队能调的越少。 IB：迈洛斯这一套迈洛斯（MyloSys）给的是整机方案，交换机加 HCA 加子网管理器一起交付。它的价值在于开箱即可跑，代价是可调面被产品化封装掉一部分。 IB 是二层还是三层两层都说得通，看问的是哪一层。 IB 网络本身分两级：第一级是 End Node 与 Switch 组成的 Subnet，同一个 Subnet 内用 LID 转发，这是二层概念；第二级是用 Router 连接的多个 Subnet，跨 Subnet 走 GRH 里的路由，这是三层概念。同一个二层内按地址转发，三层之间按 IP 转发，与以太网的 L2/L3 分工对应。 所以纯 IB  fabrics 内部没有 IP，转发靠 LID 加转发表，转发表本质是 LID 到端口号的映射，由 Subnet Manager 扫描拓扑后计算下发。IP 是后来通过 IPoIB 加上去的：RFC 4391...</div></div></div></a></nav><div class="relatedPosts"><div class="headline"><i class="fas fa-thumbs-up fa-fw"></i><span>相关推荐</span></div><div class="relatedPosts-list"><a class="pagination-related" href="/2026/11/19/PVE%E5%8F%8C%E5%AE%BF%E4%B8%BB%E6%9C%BA%E4%B8%8EGPU%E5%88%87%E5%88%86%E5%AE%9E%E5%BD%95/" title="PVE 部署、GPU 切分与边缘推理调优"><img class="cover" no-lazyload src="/img/cover/pve-gpu-mig.jpg" alt="cover" decoding="async" loading="lazy"><div class="info text-center"><div class="info-1"><div class="info-item-1"><i class="far fa-calendar-alt fa-fw"></i> 2026-11-19</div><div class="info-item-2">PVE 部署、GPU 切分与边缘推理调优</div></div><div class="info-2"><div class="info-item-1">两台 PVE 宿主做的事不同。L40S 给桌面和基础服务分 vGPU，RTX PRO 6000 给具身智能研发跑边缘推理。下面是网络、存储和来宾模板的配置，后半篇是四路共用一张卡时测的延迟。 实际负载每 640 ms 提交一轮调用。用普通 24Q 时，四路共载的均值接近 204 ms。后面试了内存本地性、固定物理核和 MIG。固定核那轮迁移次数清零，P95 却变慢了，最后撤回。换 MIG 时内存放置也有变化，表里给的是两组完整配置的结果。 本文的延迟来自离线模型测量。相机采集、RPC、动作平滑和派发都在测量范围之外。 PVE 初始化部署   项目 浪潮 M7 超聚变 Pro6000    CPU Xeon Gold 6548Y+（128 逻辑核） 2× Xeon Gold 6530，共 64C/128T   内存 503 GiB 可用 4×128 GB DDR5-5600，OS 可见约 503 GiB   GPU 1× L40S 48G 8× RTX PRO 6000 Blackwell Server Edition，各 96 GiB   数据盘 RAID 卡呈现的 7T 逻辑卷...</div></div></div></a><a class="pagination-related" href="/2026/10/11/%E6%8A%8A%E5%AE%B6%E9%87%8C%E7%9A%84%E7%AE%97%E5%8A%9B%E5%85%A8%E6%8E%8F%E5%87%BA%E6%9D%A5WeKnora%E6%A8%A1%E5%9E%8B%E4%BF%9D%E9%9A%9C%E5%AE%9E%E5%BD%95/" title="WeKnora 的本地模型路由"><img class="cover" no-lazyload src="/img/cover/gpu-pool.jpg" alt="cover" decoding="async" loading="lazy"><div class="info text-center"><div class="info-1"><div class="info-item-1"><i class="far fa-calendar-alt fa-fw"></i> 2026-10-11</div><div class="info-item-2">WeKnora 的本地模型路由</div></div><div class="info-2"><div class="info-item-1">WeKnora 迁回本地以后，NAS 一跑视频，嵌入就容易等。台式机也会拿去试串流。我在知识库和几台机器之间加了一个路由，换机器时只改这一处。 后来我让 WeKnora 只找一个推理入口，用名字区分嵌入和生成。哪台当主力、哪台临时接班，在路由里改。下面两次换后端，正好一个是跑不动了自动换，一个是我准备把卡拿去用。 四台机器怎么分活   算力 当时的分工    P100 高频嵌入，空闲时给视频处理   Mac mini 嵌入回退   台式机 短对话和长文生成   DGX Spark 大上下文任务，独立供给   嵌入负责把文本转成可检索的向量，长文生成负责产出摘要或答案。这两类调用拆开，是为了避免长请求把大量小请求堵在同一队列里。调用侧用逻辑模型名区分任务，路由先选主池，再用候选模型的上下文预算检查能否接单。异构算力能不能互为备份，最终取决于候选是否满足这次请求的模型接口和输入约束。特别是嵌入，向量维度相同也不能混用不同的向量空间。移植这套做法时，主备嵌入还应对齐模型权重和预处理，并用固定查询读回检索结果。这里没有给出跨硬件的向量等价测试。 文档导入和检索都要发嵌入请求，生成队列里一...</div></div></div></a><a class="pagination-related" href="/2026/12/26/%E5%A4%A7%E6%A8%A1%E5%9E%8B%E9%83%A8%E7%BD%B2%E7%9A%84%E5%B9%B6%E8%A1%8C%E7%AD%96%E7%95%A5%E9%80%89%E5%9E%8B/" title="大模型部署的并行策略选型"><img class="cover" no-lazyload src="/img/cover/parallel-strategy.jpg" alt="cover" decoding="async" loading="lazy"><div class="info text-center"><div class="info-1"><div class="info-item-1"><i class="far fa-calendar-alt fa-fw"></i> 2026-12-26</div><div class="info-item-2">大模型部署的并行策略选型</div></div><div class="info-2"><div class="info-item-1">显存预算总显存 = 权重 + KV cache + 开销（激活、CUDA graph、框架，约 15%~20%）。 权重 = 参数量 × 每参数字节：BF16 为 2，FP8 为 1，INT4 约 0.5~0.6。经验值 FP16 约 2 GB / 10 亿参数，4-bit 约 0.5 GB / 10 亿参数。 KV = 2 × 层数 × KV 头数 × head_dim × 并发数 × 序列长 × 字节数。 三条约束：MoE 按总参数占显存而非激活参数（gpt-oss-120b 总 117B、激活 5.1B，checkpoint 65.2 GB）；长上下文高并发时 KV 与权重同量级（Llama 3.3 70B 权重 140 GB，8K × 64 并发的 KV 为 137 GB）；量化非等比省显存（70B 的 4-bit 理论 35 GB，实际 40~45 GB）。 六种并行策略   并行 切分对象 解决什么 通信 约束    DP 数据并行 请求 / batch，权重复制 集群吞吐、并发容量 训练每步梯度 all-reduce；推理近乎为零 模型须单卡放得下   TP 张量并...</div></div></div></a><a class="pagination-related" href="/2026/10/08/AI-Native%E7%9A%84%E4%BA%94%E4%B8%AA%E7%BB%B4%E5%BA%A6%E4%BB%8E%E6%8E%A5%E7%AE%A1%E5%88%B0%E8%87%AA%E8%BF%90%E8%BD%AC/" title="家里的 Agent 运维试验"><img class="cover" no-lazyload src="/img/cover/ai-native-five.jpg" alt="cover" decoding="async" loading="lazy"><div class="info text-center"><div class="info-1"><div class="info-item-1"><i class="far fa-calendar-alt fa-fw"></i> 2026-10-08</div><div class="info-item-2">家里的 Agent 运维试验</div></div><div class="info-2"><div class="info-item-1">推理进程停了以后，负责拉起它的计划任务一直在等。那次我手工启动了监督进程，模型重新加载，大约 40 秒后健康检查恢复。GPU 当时为什么异常，还没查清。 如果再来一次，我想让 Agent 先查进程和计划任务，拿到结果后我再决定要不要重启。现有的监控和查询都能单独用，告警自动派调查还在做。 推理池掉线以后，哪些事能交给 Agent最先要弄清两个时间点：进程何时退出，计划任务应该何时拉它起来。模型重新加载以后也得再问一次。健康检查已经恢复，原记录还缺一条实际推理请求的结果。 下表左边是我当时做的事，右边是准备让 Agent 接手时要看的结果。    阶段 这次怎么处理 接入 Agent 后怎么验    观测 发现健康检查失败 关联告警时间、实例身份和探活结果   调查 核对监督任务和推理进程状态 用只读证据区分进程退出、模型冷启动和服务不可达   审批 人工决定是否恢复监督任务 提交目标、影响和停止条件，获准后执行   回读 等待模型加载并再次检查健康状态 查进程与端点，再发一条实际推理请求确认业务   归档 记录恢复动作与待查根因 保存结果及适用范围，供下一次调查核对   Agen...</div></div></div></a><a class="pagination-related" href="/2026/10/03/HomeAssistant%E7%9A%84%E5%86%85%E6%A0%B8%E6%8E%A5%E7%AE%A1Agent%E8%BF%9B%E7%B3%BB%E7%BB%9F%E5%B1%82/" title="Home Assistant 实体停止更新"><img class="cover" no-lazyload src="/img/cover/haos-kernel.jpg" alt="cover" decoding="async" loading="lazy"><div class="info text-center"><div class="info-1"><div class="info-item-1"><i class="far fa-calendar-alt fa-fw"></i> 2026-10-03</div><div class="info-item-2">Home Assistant 实体停止更新</div></div><div class="info-2"><div class="info-item-1">Home Assistant 面板可以进，几个实体一直是旧值。Agent 最初只查应用接口，每次都报「不可用」。排这类问题，我会先记下实体和最后一次上报时间，再找那段时间的设备消息和进程日志。 这套安装跑在 Home Assistant OS 上。Core 负责自动化和实体状态，Supervisor 管理应用与系统更新，HAOS 是下层操作系统。我先用应用 API 确认哪些实体受影响，再去对退出时间和日志。这里的「集成」指用户看到的一项功能；只有功能确实依赖单独运行的应用，查对应容器才有意义。一般集成的错误也可能只出现在 Core 日志里。 从「不可用」查到进程退出日常读实体状态、事件和可用性走 Home Assistant 支持的应用接口。需要确认磁盘用量、容器状态或系统升级结果，再用受限管理路径查系统。系统级权限只留给明确需要的任务，升级和其他高权限变更由人工批准。 实体和进程的时间对上了，接着看日志。有的明确写了内存不足，有的只是升级时退出。应用接口已经能答的事，就在应用这边查。 容器退出码 137 表示进程因 SIGKILL 退出。要判定是 OOM，还要核容器的 OOMK...</div></div></div></a><a class="pagination-related" href="/2025/09/09/macOS-26-CrossOver-GPTK3%E4%B8%80%E9%94%AE%E6%9B%B4%E6%96%B0%E8%84%9A%E6%9C%AC/" title="CrossOver Preview 与 GPTK 3 Beta 的更新试验"><img class="cover" no-lazyload src="/img/cover/crossover-gptk.jpg" alt="cover" decoding="async" loading="lazy"><div class="info text-center"><div class="info-1"><div class="info-item-1"><i class="far fa-calendar-alt fa-fw"></i> 2025-09-09</div><div class="info-item-2">CrossOver Preview 与 GPTK 3 Beta 的更新试验</div></div><div class="info-2"><div class="info-item-1">2025 年 9 月用 macOS 26 测试版、CrossOver Preview 和 GPTK 3.0 beta 3 试 Windows 游戏。那时写了个脚本换组件，一处在应用包里，另一处在用户容器里。失败以后，两处留下的东西不一定相同。 下面说的都是那一版组合。受管终端和其他版本没跑过，后面换版本时要再查安装结构、授权和签名要求。Apple Game Porting Toolkit 当时为什么写脚本手工操作分散在应用包及用户容器两处。应用包里的组件影响该安装实例，容器可理解为独立的 Windows 环境，里面有自己的一套文件和设置。只记录“升级了 GPTK”容易忘记动过哪一层。我的脚本把发现评估环境、备份旧目录、复制、检查，以及后续容器选择，每一步都留一行记录。核心目录用时间戳关联到同一次操作，容器修改留在用户选中的范围。 脚本会根据卷名前缀和预期目录寻找评估环境，也会探测目标位置是否存在及可写。卷名匹配只帮它找到输入，证明不了版本就是 beta 3，也证明不了来源。哪些库能配合工作，得看软件版本、文件清单和实际启动结果。那轮实验是固定组合的预研，误选新版的可能没堵死。 代...</div></div></div></a></div></div><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> 评论</span></div></div><div class="comment-wrap"><div><div id="giscus-wrap"></div></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="card-widget card-info text-center"><div class="avatar-img"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/img/avatar.jpg" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar"/></div><div class="author-info-name">李广明</div><div class="author-info-description">做 AI 基础设施，主要是具身智能研发环境和模型推理。</div><div class="site-data"><a href="/archives/"><div class="headline">文章</div><div class="length-num">29</div></a><a href="/tags/"><div class="headline">标签</div><div class="length-num">76</div></a><a href="/categories/"><div class="headline">分类</div><div class="length-num">16</div></a></div><a id="card-info-btn" target="_blank" rel="noopener" href="https://github.com/opsbsligm"><i class="fab fa-github"></i><span>Follow Me</span></a><div class="card-info-social-icons"><a class="social-icon" href="https://github.com/opsbsligm" target="_blank" title="GitHub" rel="noopener noreferrer"><i class="fab fa-github"></i></a></div></div><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>目录</span><span class="toc-percentage"></span></div><div class="toc-content"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%88%87%E5%88%86%E5%81%9A%E4%BA%86%E4%BB%80%E4%B9%88"><span class="toc-number">1.</span> <span class="toc-text">切分做了什么</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%89%E9%98%B6%E6%AE%B5%E7%9A%84%E6%80%A7%E8%83%BD%E9%98%B6%E6%A2%AF"><span class="toc-number">2.</span> <span class="toc-text">三阶段的性能阶梯</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#NUMA-%E6%9C%AC%E5%9C%B0%E6%80%A7%E9%82%A3%E7%AC%94%E4%BC%98%E5%8C%96"><span class="toc-number">3.</span> <span class="toc-text">NUMA 本地性那笔优化</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E6%8E%92%E6%9F%A5%E6%80%9D%E8%B7%AF"><span class="toc-number">4.</span> <span class="toc-text">排查思路</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%93%AA%E4%BA%9B%E6%98%AF%E7%AA%81%E7%A0%B4%EF%BC%8C%E5%93%AA%E4%BA%9B%E4%B8%8D%E6%98%AF"><span class="toc-number">5.</span> <span class="toc-text">哪些是突破，哪些不是</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E8%BF%98%E6%B2%A1%E9%97%AD%E5%90%88%E7%9A%84"><span class="toc-number">6.</span> <span class="toc-text">还没闭合的</span></a></li></ol></div></div></div></div></main><footer id="footer"><div class="footer-other"><div class="footer-copyright"><span class="copyright">&copy;&nbsp;2021 - 2026 By 李广明</span><span class="framework-info"><span>框架 </span><a target="_blank" rel="noopener" href="https://hexo.io">Hexo 8.1.2</a><span class="footer-separator">|</span><span>主题 </span><a target="_blank" rel="noopener" href="https://github.com/LumiDesk/hexo-theme-tessera">Tessera 1.1.3</a></span></div></div></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="darkmode" type="button" title="日间和夜间模式切换"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="单栏和双栏切换"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="设置"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" title="目录"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="前往评论"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="回到顶部"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=1.1.3"></script><script src="/js/main.js?v=1.1.3"></script><script src="https://cdn.jsdelivr.net/npm/vanilla-lazyload@19.1.3/dist/lazyload.iife.min.js"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const getGiscusTheme = theme => theme === 'dark' ? 'dark' : 'light'
+
+  const createScriptElement = config => {
+    const ele = document.createElement('script')
+    Object.entries(config).forEach(([key, value]) => {
+      ele.setAttribute(key, value)
+    })
+    return ele
+  }
+
+  const loadGiscus = (el = document, key) => {
+    const mappingConfig = isShuoshuo
+      ? { 'data-mapping': 'specific', 'data-term': key }
+      : { 'data-mapping': (option && option['data-mapping']) || 'pathname' }
+
+    const giscusConfig = {
+      src: 'https://giscus.app/client.js',
+      'data-repo': 'bsligm/blog-giscus',
+      'data-repo-id': 'R_kgDOV1NODA',
+      'data-category-id': 'DIC_kwDOV1NODM4DLkCW',
+      'data-theme': getGiscusTheme(document.documentElement.getAttribute('data-theme')),
+      'data-reactions-enabled': '1',
+      crossorigin: 'anonymous',
+      async: true,
+      ...option,
+      ...mappingConfig
+    }
+
+    const scriptElement = createScriptElement(giscusConfig)
+
+    el.querySelector('#giscus-wrap').appendChild(scriptElement)
+
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyGiscus = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+  }
+
+  const changeGiscusTheme = theme => {
+    const iframe = document.querySelector('#giscus-wrap iframe')
+    if (iframe) {
+      const message = {
+        giscus: {
+          setConfig: {
+            theme: getGiscusTheme(theme)
+          }
+        }
+      }
+      iframe.contentWindow.postMessage(message, 'https://giscus.app')
+    }
+  }
+
+  btf.addGlobalFn('themeChange', changeGiscusTheme, 'giscus')
+
+  if (isShuoshuo) {
+    'Giscus' === 'Giscus'
+      ? window.shuoshuoComment = { loadComment: loadGiscus }
+      : window.loadOtherComment = loadGiscus
+    return
+  }
+
+  if ('Giscus' === 'Giscus' || !false) {
+    if (false) btf.loadComment(document.getElementById('giscus-wrap'), loadGiscus)
+    else loadGiscus()
+  } else {
+    window.loadOtherComment = loadGiscus
+  }
+})()</script></div><script defer="defer" src="/js/rightmenu.js?v=1.1.3"></script><script defer="defer" id="bg3d" data-mobile="false" data-zindex="-1" data-opacity="1" src="/js/bg3d.js?v=1.1.3"></script><script src="https://cdn.jsdelivr.net/npm/pjax@0.2.8/pjax.min.js" defer="defer"></script><script>document.addEventListener('DOMContentLoaded', () => {
+  const pjaxSelectors = ["meta[property=\"og:image\"]","meta[property=\"og:title\"]","meta[property=\"og:url\"]","meta[property=\"og:description\"]","link[rel=\"canonical\"]","head > title","#config-diff","#body-wrap","#rightside-config-hide","#rightside-config-show",".js-pjax"]
+
+  window.pjax = new Pjax({
+    elements: 'a:not([target="_blank"])',
+    selectors: pjaxSelectors,
+    cacheBust: false,
+    analytics: false,
+    scrollRestoration: false
+  })
+
+  const triggerPjaxFn = (val) => {
+    if (!val) return
+    Object.values(val).forEach(fn => {
+      try {
+        fn()
+      } catch (err) {
+        console.debug('Pjax callback failed:', err)
+      }
+    })
+  }
+
+  document.addEventListener('pjax:send', () => {
+    // removeEventListener
+    btf.removeGlobalFnEvent('pjaxSendOnce')
+    btf.removeGlobalFnEvent('themeChange')
+
+    triggerPjaxFn(window.globalFn.pjaxSend)
+  })
+
+  document.addEventListener('pjax:complete', () => {
+    btf.removeGlobalFnEvent('pjaxCompleteOnce')
+    document.querySelectorAll('script[data-pjax]').forEach(item => {
+      const newScript = document.createElement('script')
+      const content = item.text || item.textContent || item.innerHTML || ""
+      Array.from(item.attributes).forEach(attr => newScript.setAttribute(attr.name, attr.value))
+      newScript.appendChild(document.createTextNode(content))
+      item.parentNode.replaceChild(newScript, item)
+    })
+
+    triggerPjaxFn(window.globalFn.pjaxComplete)
+  })
+
+  document.addEventListener('pjax:error', e => {
+    if (e.request.status === 404) {
+      true
+        ? pjax.loadUrl('/404.html')
+        : window.location.href = e.request.responseURL
+    }
+  })
+})</script><script async data-pjax src="//busuanzi.ibruce.info/busuanzi/2.3/busuanzi.pure.mini.js"></script><div id="local-search"><div class="search-dialog"><nav class="search-nav"><span class="search-dialog-title">搜索</span><i class="fas fa-spinner fa-pulse" id="loading-status" hidden="hidden"></i><button class="search-close-button"><i class="fas fa-times"></i></button></nav><div class="text-center" id="loading-database"><i class="fas fa-spinner fa-pulse"></i><span>  数据加载中</span></div><div class="local-search-input"><input placeholder="搜索文章…" type="text"/></div><hr/><div id="local-search-results"></div><div class="ais-Pagination" id="local-search-pagination" style="display:none;"><ul class="ais-Pagination-list"></ul></div><div id="local-search-stats"></div></div><div id="search-mask"></div><script src="/js/search/local-search.js?v=1.1.3"></script></div></div></body></html>
