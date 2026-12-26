@@ -43,12 +43,12 @@ TurboMind 只认 19 个架构名，其余回落；PyTorch 引擎有 decode CUDA 
 流量以前缀复用为主（长系统提示词、多轮对话、多 QA 共享前缀），或需要 PD 角色运行时切换、异构并行度，选 SGLang。新模型常同步给配方，也可回落 Transformers。
 平台锁定 NVIDIA 且要榨性能、能接受预发布风险，选 TensorRT-LLM。它需要下层运行时，版本迭代快，release 与 pre-release 要分开看。
 目标模型的量化格式或架构不在官方矩阵里时，LMDeploy 的 TurboMind 会回落，此时它的优势不成立。先过功能兼容矩阵，再做同条件 benchmark。
-显存比例参数不可横向比较。vLLM 的 gpu_memory_utilization 默认 0.92 是总显存中引擎可用比例，权重、激活、KV 都从里面分；TensorRT-LLM 的 free_gpu_memory_fraction 默认 0.9 是加载权重并试跑测出峰值后剩余显存的比例；LMDeploy 的 cache_max_entry_count 默认 0.8 是加载权重后空闲显存比例；SGLang 的 mem_fraction_static 默认不设，按显存、分块预填充长度和 CUDA Graph 档位自动算。判断能放下多少 KV，看各自启动日志打印的 token 容量。
+显存比例参数不可横向比较。vLLM 的 gpu_memory_utilization 默认 0.92 是总显存中引擎可用比例，权重、激活、KV 都从里面分；TensorRT-LLM 的 free_gpu_memory_fraction 默认 0.9 是加载权重并试跑测出峰值后剩余显存的比例；LMDeploy 的 cache_max_entry_count 默认 0.8 是加载权重后空闲显存比例；SGLang 的 mem_fraction_static 默认不设，按显存、分块预填充长度和 CUDA Graph 档位自动算。判断能放下多少 KV，看各自启动日志打印的 token 容量，预算算法见大模型部署的并行策略选型的显存预算一节。
 参数漂移是常态。vLLM 与 SGLang 每两三周一个正式版，改名和默认值变化常见，例如 SGLang 的 --enable-dp-attention 已废弃，改用 --attn-dp-size。
 权重格式框架对量化格式的支持矩阵决定选型，不是反过来。
 权重格式分两类：只量权重（W4A16，如 GPTQ、AWQ）主要加速 decode；权重和激活都量（W8A8、FP8、NVFP4、MXFP4）才加速 prefill。硬件门槛要核：NVFP4 需 Blackwell，FP8 计算从 Ada 与 Hopper 起，A100 只有 W4A16 加 FP8 KV。
 同一模型在不同框架的可用格式不同。发布方常同时给 BF16、FP8、NVFP4、GGUF、MLX 多份，选框架时按”这个框架吃哪种”倒推，而不是先定框架再找格式。
-并行策略四种框架都支持 TP、PP、DP，差异在实现边界。
+并行策略四种框架都支持 TP、PP、DP，差异在实现边界。维度本身的定义、单机与集群该选哪个、以及按模型权重大小的对照，写在大模型部署的并行策略选型，这里只讲框架之间的差别。
 vLLM 在 TP&gt;1 时由 EngineCore 通过共享内存环形缓冲把每步广播到每 GPU 一个 worker 进程；调度器在 EngineCore 内检查 EOS、stop token 和 max_tokens；detokenization 与 stop 串匹配在前端 OutputProcessor。注意力在一个 TP 组内做数据并行，每组一个调度器，前馈层保持张量并行。
 SGLang 的注意力组同样一组一调度器，前馈层张量并行，并支持 TP 与 DCP 异构组合。PD 角色可运行时切换。
 TensorRT-LLM 保留 NVIDIA 运行时而非其引擎格式，1.3 起旧 TensorRT backend 移除，PyTorch 为唯一执行后端。
