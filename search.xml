@@ -72,69 +72,119 @@ TP 度数须整除注意力头数与 KV 头数。Llama-3.1-70B 为 64 个头、8
 上下文 ≥256K 时在 prefill 侧上 CP，decode 侧不动。vLLM 已拆成 PCP 与 DCP 两个维度，多机时让 DCP 等于每节点卡数，把通信锁在机内。
 PD 分离把 prefill 池与 decode 池分开，KV 走 RDMA 或 NIXL。长 prefill 会占住 slot 使 decode 等 KV，收益集中在长上下文、decode 重、高 QPS 场景。AWS 用 SGLang 实测 MiMo-V2-Flash 在 H200 上，不分离的单节点输出吞吐更好，1P1D 只在 TPOT 上更好。
 编排层（NVIDIA Dynamo、llm-d）只在单模型已跨多机或多池多模型共存时引入。前缀亲和路由的公开实测为 3 倍输出吞吐、TTFT 减半。
-按权重大小选型
+按当前开源模型选型以下为 2026 年 12 月的现役开源权重模型，权重体积取发布方模型卡或独立追踪页的实测值。
 
 
-模型规模
-单机放得下吗
+
+模型
+参数（总 / 激活）
+权重体积
 单机方案
 集群方案
 
 
 
-≤13B
-是
+Ternary Bonsai 2 2B
+2B，三值权重
+&lt;1 GB
+单卡或纯 CPU，笔记本级
+不需要
+
+
+Ternary Bonsai 2 4B
+4B，三值权重
+约 1.5 GB
+单卡，桌面级
+不需要
+
+
+Ternary Bonsai 2 9B
+9B，三值权重
+2.00 GB GGUF / 2.42 GB MLX
+单卡
+不需要
+
+
+Bonsai 2.5 27B
+27B
+5.9 GB（PQ2_0 含视觉塔约 8 GB）
+单卡，RTX 5090 约 160 tok/s，带 draft head 约 300
+不需要
+
+
+Qwen3.5-4B / 9B
+4B / 9B，Apache 2.0
+9B 的 4-bit 约 7 GB
+单卡
+不需要
+
+
+Qwen3.5-27B
+27B dense
+4-bit 约 19 GB，单张 L40S 可容纳
 单卡单副本
-纯 DP 多副本
+多副本 DP
 
 
-30B~35B
-量化后是
-单卡单副本，并发靠调度参数
-多机 DP 副本
+Qwen4-35B-A3B
+35B / 激活 3B，另 20B 查找表
+NVFP4 46.9 GB
+单卡 RTX PRO 6000，或 24 GB 机走量化加 SSD 懒读查找表
+多副本 DP
 
 
-70B dense
-需 2~4 卡
-机内 TP2 / TP4
-机内 TP4 + 机间 DP
+Qwen3.5-122B-A10B
+122B / 激活 10B
+4-bit 权重约 61 GB 起
+单卡 80 GB 或机内 TP2
+机内 TP + 机间 DP
 
 
-100B~200B dense
-需 4~8 卡
-机内 TP8
-单节点内解决，跨机才加 PP
+Qwen3.8-Flash-Next
+180B（125B + 51B n-gram + 4B MTP）/ 激活 6B
+NVFP4 133 GB；Q4_K_M 加 8K 上下文约 114 GB
+单卡 192 GB 统一内存机，或单张 MI350X
+多副本 DP
 
 
-405B 级 dense
-单节点边缘
+gpt-oss-120b
+117B / 激活 5.1B
+65 GB（专家 MXFP4）
+单卡 80 GB 紧、单卡 96 GB 可
+机内 TP2 / TP4 + 机间 DP
+
+
+DeepSeek V4.1 Flash
+552B / 激活 16B
+4-bit 501 GB、3-bit 329 GB、2-bit 275 GB
+单卡放不下，走 SSD 流式 offload
+机内 TP + 机间 DP attention + EP
+
+
+DeepSeek V4 Preview
+1600B / 激活 1551B
 —
-TP8 + PP2（两节点 16 卡）
-
-
-大 MoE（DeepSeek / Kimi 级）
-放不下
-单机小 MoE 用 TP
-机内 TP + 机间 DP attention + EP + 负载均衡
-
-
-≥256K 上下文
-视情况
-FP8 KV + chunked prefill
-prefill 侧 CP / PCP，decode 侧不动
-
-
-长 prompt 抢占 decode
 —
+超节点级
+
+
+Kimi K3 / K3.1 Pro
+2.8T / 激活 104B
+约 2.8 TB BF16、约 1.6 TB NVFP4
 —
-PD 分离，须对比单机基线实测
+整台八卡 B300 或 GB300 NVL72 部分资源
 
 
-单卡显存档位的对应关系：1216 GB 跑 7B FP8 或 8B INT4；24 GB 跑 13B INT4 或 27B35B 高阶量化；48 GB 跑 32B FP8；80 GB 单卡跑 70B INT4 舒适、70B FP8 勉强；80 GB ×2~4 跑 70B BF16 或 405B INT4；80 GB ×8 跑 405B 级 BF16 / FP8。
-极限场景可以走 SSD 流式 offload：552B MoE 压到 2-bit 为 249 GB，在 12 GB RTX 3060 上约 6 token/s，3090 约 15，5090 约 31。
-统一内存机型（Apple Silicon、DGX Spark）没有多卡域，并行维度用不上，靠量化与调度参数。多机统一内存可用 RDMA over Thunderbolt 做 TP。
+三值与低位宽模型改变了单机的结论。Bonsai 2 全模型都是三值权重，没有高精度兜底层，9B 的 GGUF 只有 2.00 GB，27B 在 RTX 5090 上约 160 tok/s。这一档不再讨论并行，讨论的是能不能塞进笔记本、手机和眼镜。
+MoE 的显存按总参数算，不看激活参数。Qwen4-35B-A3B 名字里是 35B、激活 3B，权重体积是 NVFP4 的 46.9 GB，另有一个 20B 参数的查找表；Qwen3.8-Flash-Next 名字里 180B 来自 125B 主干加 51B n-gram 嵌入加 4B MTP 头。选卡看这两个数，算速度看激活的 3B 和 6B。
+查找表可以放 SSD。Qwen4-35B-A3B 与 Qwen3.8-Flash-Next 都支持把查找表留在 NVMe 上，AMD 在单颗 192 GB 统一内存的 Ryzen 上跑 763B 的 DeepSeek V4.1 Flash，把 135 GB 查找表放 SSD，带 drafter 约 32 tok/s。
+SSD 流式 offload 的实测边界：Magnitude 把 DeepSeek V4.1 Flash 的 2-bit 版本 249 GB 跑在 12 GB 的 RTX 3060 上，80% 数据走 SSD，约 6 tok/s，3090 约 15，5090 约 31。同一套硬件上换 Qwen3.8-Flash-Next 为 28 tok/s。
+单卡显存档位对应：12~16 GB 跑 Bonsai 2 的 2B/4B/9B 或 Qwen3.5-4B；24 GB 跑 Qwen3.5-9B 的 4-bit 或 Qwen4-35B-A3B 的激进量化；48 GB 跑 Qwen3.8-27B 或 Qwen4-35B-A3B 的 NVFP4；80 GB 单卡跑 gpt-oss-120b 紧、跑 Qwen3.5-122B-A10B 的 4-bit 可行；192 GB 统一内存单卡跑 Qwen3.8-Flash-Next。
+上下文 ≥256K 时在 prefill 侧上 CP，decode 侧不动。Qwen3.5 系列原生 262144 token，4B 及以上借 YaRN 可扩到约 101 万；Kimi K3.1 Pro 为 1048576。这类模型的长输入压力落在 prefill，不是 decode。
+统一内存机型（Apple Silicon、DGX Spark、Ryzen AI Max）没有多卡域，并行维度用不上，靠量化、查找表外置和调度参数。多机统一内存可用 RDMA over Thunderbolt 做 TP。
 训练侧顺序DDP → ZeRO-1 → ZeRO-3 / FSDP → 机内 TP → 跨机 PP → 长序列 CP → MoE 加 EP。优化器状态是瓶颈先切优化器状态；模型状态放不下上 ZeRO-3，每步约 3Ψ 而 DDP 为 1.5 倍；激活是瓶颈先做重计算加 SP；卡少训大模型走 ZeRO-Offload 把优化器状态放到 CPU 或 NVMe。长序列 CP 的阈值为序列长除以 cp 度大于 8K。
 参考实现DeepSeek-V3 的推理部署单元：prefill 为 4 节点 32 GPU，attention 用 TP4 + SP + DP8，MoE 用 EP32，32 个冗余专家，双 microbatch 重叠隐藏 all-to-all 与 TP 通信；decode 为 40 节点 320 GPU，attention TP4 + SP + DP80，MoE EP320，每 GPU 一个专家。DeepInfer 写明暂不使用 TP 与 CP，prefill 用普通 8 卡机，decode 用 64~128 卡超节点。昇腾 CloudMatrix 384 超节点上基于 vLLM 适配 DP+EP，50 ms 时延约束下单卡 decode 1920 token/s；560T 机型无超平面，拿不到该收益。
+三值权重把这条线拉到了端侧。同一套并行策略栈在小模型上完全用不上，选型问题从”怎么切”变成”塞不塞得进”。中间档（35B 到 180B 的 MoE）是并行策略真正生效的区间，靠总参数选卡、靠激活参数算速度、靠查找表外置压显存。2T 以上才回到超节点与 EP。
 ]]></content>
       <categories>
         <category>系统运维</category>
