@@ -1,0 +1,667 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>DGX Spark 实测：GB10 用 vLLM 部署 Qwen4-35B-A3B FP8 | 李广明的技术博客</title><meta name="author" content="李广明"><meta name="copyright" content="李广明"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#ffffff"><meta name="description" content="单台 GB10 跑 Qwen4 FP8，33 个分片为什么有 56 GiB？从 vLLM 启动参数到 MTP3 与 DFlash2 对照，实测百万 token 输入、并发和 Agent 工具调用。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="DGX Spark 实测：GB10 用 vLLM 部署 Qwen4-35B-A3B FP8">
+<meta property="og:url" content="https://bsligm.zone/2026/12/30/dgx-spark-gb10-vllm-qwen4-35b-a3b-fp8/index.html">
+<meta property="og:site_name" content="李广明的技术博客">
+<meta property="og:description" content="单台 GB10 跑 Qwen4 FP8，33 个分片为什么有 56 GiB？从 vLLM 启动参数到 MTP3 与 DFlash2 对照，实测百万 token 输入、并发和 Agent 工具调用。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://bsligm.zone/img/cover/gb10-qwen4-fp8.svg">
+<meta property="article:published_time" content="2026-12-30T12:45:00.000Z">
+<meta property="article:modified_time" content="2026-12-30T12:51:26.444Z">
+<meta property="article:author" content="李广明">
+<meta property="article:tag" content="DGX Spark">
+<meta property="article:tag" content="FP8">
+<meta property="article:tag" content="Qwen4">
+<meta property="article:tag" content="vLLM">
+<meta property="article:tag" content="大模型推理">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://bsligm.zone/img/cover/gb10-qwen4-fp8.svg"><link rel="shortcut icon" href="/img/logo.png"><link rel="canonical" href="https://bsligm.zone/2026/12/30/dgx-spark-gb10-vllm-qwen4-35b-a3b-fp8/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="preconnect" href="//busuanzi.ibruce.info"/><link rel="stylesheet" href="/css/index.css?v=1.1.3"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@7.1.0/css/all.min.css"><script>
+    (() => {
+
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!true && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+
+
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        const metaColor = document.querySelector('meta[name="theme-color"]')
+        if (metaColor !== null) metaColor.setAttribute('content', '#0d0d0d')
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        const metaColor = document.querySelector('meta[name="theme-color"]')
+        if (metaColor !== null) metaColor.setAttribute('content', '#ffffff')
+      }
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      // 'auto' 解析：优先跟随系统配色；系统无明确偏好（或 autoChangeMode===2 强制时间）时按时间段回退
+      const resolveAutoTheme = () => {
+        if (0 !== 2) {
+          if (window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark'
+          if (window.matchMedia('(prefers-color-scheme: light)').matches) return 'light'
+        }
+        const hour = new Date().getHours()
+        return (hour <= 6 || hour >= 18) ? 'dark' : 'light'
+      }
+      btf.resolveAutoTheme = resolveAutoTheme
+
+      // 应用某个保存值并返回实际生效的 'dark' / 'light'
+      const applyThemeMode = mode => {
+        const real = (mode === 'light' || mode === 'dark') ? mode : resolveAutoTheme()
+        real === 'dark' ? activateDarkMode() : activateLightMode()
+        return real
+      }
+      btf.applyThemeMode = applyThemeMode
+
+      applyThemeMode(saveToLocal.get('theme'))
+
+
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+
+
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml","preload":true,"top_n_per_article":3,"unescape":false,"pagination":{"enable":false,"hitsPerPage":8},"languages":{"hits_empty":"未找到符合您查询的内容：${query}","hits_stats":"共找到 ${hits} 篇文章"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: '复制成功',
+    error: '复制失败',
+    noSupport: '浏览器不支持'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: '刚刚',
+    min: '分钟前',
+    hour: '小时前',
+    day: '天前',
+    month: '个月前'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.13.0/dist/infinitegrid.min.js',
+    buttonText: '加载更多'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: true,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: true
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'DGX Spark 实测：GB10 用 vLLM 部署 Qwen4-35B-A3B FP8',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><meta name="generator" content="Hexo 8.1.2"><link rel="alternate" href="/atom.xml" title="李广明的技术博客" type="application/atom+xml">
+</head><body><a class="skip-to-content" href="#content-inner">跳转到主要内容</a><div id="loading-box"><div class="loading-stage"><div class="loading-ring" aria-hidden="true"><div class="ring-arc"></div></div><div class="loading-word">李广明的技术博客</div></div></div><script>(()=>{
+  const $loadingBox = document.getElementById('loading-box')
+  const $body = document.body
+  const preloader = {
+    endLoading: () => {
+      if ($loadingBox.classList.contains('loaded')) return
+      $body.style.overflow = ''
+      $loadingBox.classList.add('loaded')
+    },
+    initLoading: () => {
+      $body.style.overflow = 'hidden'
+      $loadingBox.classList.remove('loaded')
+    }
+  }
+
+  preloader.initLoading()
+
+  if (document.readyState === 'complete') {
+    preloader.endLoading()
+  } else {
+    window.addEventListener('load', preloader.endLoading)
+    setTimeout(preloader.endLoading, 7000)
+  }
+
+  if (true) {
+    btf.addGlobalFn('pjaxSend', preloader.initLoading, 'preloader_init')
+    btf.addGlobalFn('pjaxComplete', preloader.endLoading, 'preloader_end')
+  }
+})()</script><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus"><div class="avatar-img text-center"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/img/avatar.jpg" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar"/></div><div class="site-data text-center"><a href="/archives/"><div class="headline">文章</div><div class="length-num">30</div></a><a href="/tags/"><div class="headline">标签</div><div class="length-num">78</div></a><a href="/categories/"><div class="headline">分类</div><div class="length-num">16</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> 首页</span></a></div><div class="menus_item"><a class="site-page" href="/archives/"><i class="fa-fw fas fa-archive"></i><span> 归档</span></a></div><div class="menus_item"><a class="site-page" href="/categories/"><i class="fa-fw fas fa-folder-open"></i><span> 分类</span></a></div><div class="menus_item"><a class="site-page" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> 标签</span></a></div><div class="menus_item"><a class="site-page" href="/friends/"><i class="fa-fw fas fa-link"></i><span> 友链</span></a></div><div class="menus_item"><a class="site-page" href="/about/"><i class="fa-fw fas fa-user"></i><span> 关于</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="not-top-img fixed" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img class="site-icon" no-lazyload src="/img/logo.png" alt="Logo"><span class="site-name">李广明的技术博客</span></a><a class="nav-page-title" href="/"><span class="site-name">DGX Spark 实测：GB10 用 vLLM 部署 Qwen4-35B-A3B FP8</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  返回首页</span></span></a></span><div id="menus"><div id="search-button"><span class="site-page social-icon search"><i class="fas fa-search fa-fw"></i><span> 搜索</span></span></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> 首页</span></a></div><div class="menus_item"><a class="site-page" href="/archives/"><i class="fa-fw fas fa-archive"></i><span> 归档</span></a></div><div class="menus_item"><a class="site-page" href="/categories/"><i class="fa-fw fas fa-folder-open"></i><span> 分类</span></a></div><div class="menus_item"><a class="site-page" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> 标签</span></a></div><div class="menus_item"><a class="site-page" href="/friends/"><i class="fa-fw fas fa-link"></i><span> 友链</span></a></div><div class="menus_item"><a class="site-page" href="/about/"><i class="fa-fw fas fa-user"></i><span> 关于</span></a></div></div><div id="toggle-menu"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></div></div></nav></header><main class="layout" id="content-inner"><div class="nc" id="post"><header class="post-top"><div class="post-cover"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/img/cover/gb10-qwen4-fp8.svg" alt="DGX Spark 实测：GB10 用 vLLM 部署 Qwen4-35B-A3B FP8" loading="eager" fetchpriority="high" decoding="async" onerror="this.parentNode.style.display='none'"></div><div id="post-info"><h1 class="post-title">DGX Spark 实测：GB10 用 vLLM 部署 Qwen4-35B-A3B FP8</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">发表于</span><time class="post-meta-date-created" datetime="2026-12-30T12:45:00.000Z" title="发表于 2026-12-30 20:45:00">2026-12-30</time><span class="post-meta-separator">|</span><i class="fas fa-history fa-fw post-meta-icon"></i><span class="post-meta-label">更新于</span><time class="post-meta-date-updated" datetime="2026-12-30T12:51:26.444Z" title="更新于 2026-12-30 20:51:26">2026-12-30</time></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/%E7%B3%BB%E7%BB%9F%E8%BF%90%E7%BB%B4/">系统运维</a><i class="fas fa-angle-right post-meta-separator"></i><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/%E7%B3%BB%E7%BB%9F%E8%BF%90%E7%BB%B4/%E5%9F%BA%E7%A1%80%E8%AE%BE%E6%96%BD/">基础设施</a></span></div><div class="meta-secondline"><span class="post-meta-separator">|</span><span class="post-meta-wordcount"><i class="far fa-file-word fa-fw post-meta-icon"></i><span class="post-meta-label">总字数:</span><span class="word-count">4.6k</span><span class="post-meta-separator">|</span><i class="far fa-clock fa-fw post-meta-icon"></i><span class="post-meta-label">阅读时长:</span><span>15分钟</span></span><span class="post-meta-separator">|</span><span class="post-meta-pv-cv" id="" data-flag-title=""><i class="far fa-eye fa-fw post-meta-icon"></i><span class="post-meta-label">浏览量:</span><span id="busuanzi_value_page_pv"><i class="fa-solid fa-spinner fa-spin"></i></span></span></div></div></div></header><div class="post-body"><article class="container post-content" id="article-container"><p>同一台 DGX Spark，同一段 1,045,121 token 的输入，第一次等了 <strong>274.481 秒</strong>才收到首个输出片段。原样再发一次，<strong>1.593 秒</strong>。两次都按顺序找全了散在材料里的五个编号。</p>
+<p>跑代码任务时，这两个数字都可能遇到。模型重启后，Agent 带着十几万 token 的历史回来，第一条请求要重新读一遍。接下来只在末尾追加一段编译日志，前面大部分内容就能复用。只测第二次，很容易低估重启一次的代价。</p>
+<p><a href="/2026/11/19/DGX-Spark-vLLM%E9%83%A8%E7%BD%B2%E4%B8%8E%E5%A4%9AAgent%E6%8E%A5%E5%85%A5/">上一篇介绍了 DGX Spark 和多种 Agent 的接入</a>。这次固定一台 GB10，换成 Qwen4-35B-A3B 的 FP8 权重，重点看三个问题。统一内存怎么分，解码选哪种，以及工具反复执行时应该改哪里。</p>
+<h2 id="一份-35B-的-FP8-权重，为什么有-56-GiB"><a href="#一份-35B-的-FP8-权重，为什么有-56-GiB" class="headerlink" title="一份 35B 的 FP8 权重，为什么有 56 GiB"></a>一份 35B 的 FP8 权重，为什么有 56 GiB</h2><p>实机用的是 <a target="_blank" rel="noopener" href="https://huggingface.co/nokeepai/Qwen4-35B-A3B-Unbound-FP8/tree/fd0fc4eaa5828badcdb9e63d24426854b2472cdd">nokeep 发布的 Unbound v2.0 FP8</a>，由 <a target="_blank" rel="noopener" href="https://huggingface.co/Qwen/Qwen4-35B-A3B">Qwen4-35B-A3B</a> 衍生。下载的就是量化成品，部署过程没有再做一次量化。下面的速度和正确率都对应这份权重。</p>
+<p>A3B 描述每个 token 激活的参数规模。模型配置有 256 个路由专家，每个 token 选 8 个。下一个 token 可能选中另一组，部署时仍得安排全部专家的存储。这里还有一项很容易漏算的开销，按层查找的 n-gram 嵌入表（权重文件里记作 PLE）。</p>
+<p>逐个读取 33 个 safetensors 文件头，按张量名、数据类型和起止偏移汇总，结果如下。</p>
+<table>
+<thead>
+<tr>
+<th>张量</th>
+<th>存储格式</th>
+<th align="right">大小</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>主干和 MTP 中的路由专家权重</td>
+<td>FP8 E4M3</td>
+<td align="right">30.75 GiB</td>
+</tr>
+<tr>
+<td>PLE 嵌入表，128 个分块</td>
+<td>FP8 E4M3</td>
+<td align="right">19.07 GiB</td>
+</tr>
+<tr>
+<td>词嵌入、输出头、部分注意力投影等</td>
+<td>BF16</td>
+<td align="right">6.19 GiB</td>
+</tr>
+<tr>
+<td>其余张量及文件头</td>
+<td>FP32、INT64 等</td>
+<td align="right">约 0.02 GiB</td>
+</tr>
+<tr>
+<td><strong>33 个文件合计</strong></td>
+<td><strong>60,165,460,882 字节</strong></td>
+<td align="right"><strong>56.03 GiB</strong></td>
+</tr>
+</tbody></table>
+<p>光是 PLE 就占了约三分之一。按“35B × 每参数 1 字节”估算，会漏掉这张表和保留高精度的部分。换一个量化仓库，还要重新看它具体量化了哪些层。</p>
+<p><a target="_blank" rel="noopener" href="https://docs.nvidia.com/dgx/dgx-spark/hardware.html">GB10 有 128 GB 统一内存</a>，CPU 和 GPU 共用。最后一次启动时，vLLM 报告模型加载占用 37.5 GiB，可供 KV 缓存使用的空间为 30.20 GiB。前一个数是加载阶段的引擎统计，56.03 GiB 是磁盘文件大小。算整机余量还得看系统可用内存、文件映射、换页和请求高峰，不能把两者直接相加，也不能把差额都算成空闲内存。</p>
+<h2 id="部署环境与启动参数"><a href="#部署环境与启动参数" class="headerlink" title="部署环境与启动参数"></a>部署环境与启动参数</h2><table>
+<thead>
+<tr>
+<th>组件</th>
+<th>实测版本或设置</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>主机</td>
+<td>单台 DGX Spark，GB10，Ubuntu 24.04.5 LTS，aarch64</td>
+</tr>
+<tr>
+<td>NVIDIA 驱动</td>
+<td>580.196.07</td>
+</tr>
+<tr>
+<td>容器</td>
+<td>Linux arm64，CUDA 13.2.1，Python 3.14.11</td>
+</tr>
+<tr>
+<td>推理栈</td>
+<td>PyTorch 2.14.0+cu132，Transformers 5.27.1</td>
+</tr>
+<tr>
+<td>vLLM</td>
+<td><code>0.36.0rc1.dev879+g20a55dfe0</code>，<a target="_blank" rel="noopener" href="https://github.com/vllm-project/vllm/commit/20a55dfe0f4bf30a7a519990d9515922264f5772">对应提交</a></td>
+</tr>
+<tr>
+<td>接入层</td>
+<td>LiteLLM 1.116.0，前置 API 网关处理协议和工具历史</td>
+</tr>
+</tbody></table>
+<p>有个容易踩的坑。容器沿用了较早的 nightly 基础镜像，构建时又离线装了新 wheel，所以镜像自带的版本标签和实际运行的 vLLM 对不上。换机器复现时，先确认镜像架构和容器内的包版本。下面用 <code>IMAGE</code> 指向已经准备好的兼容 ARM64 镜像，示例用独立容器验证模型，服务只在容器内监听。示例沿用生产参数，隔离网络和共享内存设置供单独验证用，整段示例没有在生产机再起一份。</p>
+<h3 id="先固定模型版本"><a href="#先固定模型版本" class="headerlink" title="先固定模型版本"></a>先固定模型版本</h3><p>在模型盘的空目录下执行。需要 Hugging Face CLI、Docker 和 NVIDIA Container Toolkit。下载后先核对随附的 46 项校验清单。启动参数中有 <code>--trust-remote-code</code>，使用前还要审查该修订的分词和多模态处理代码。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">set</span> -eu</span><br><span class="line">model=nokeepai/Qwen4-35B-A3B-Unbound-FP8</span><br><span class="line">rev=fd0fc4eaa5828badcdb9e63d24426854b2472cdd</span><br><span class="line">hf download <span class="string">&quot;<span class="variable">$model</span>&quot;</span> --revision <span class="string">&quot;<span class="variable">$rev</span>&quot;</span> --local-dir ./qwen4-fp8</span><br><span class="line">(<span class="built_in">cd</span> qwen4-fp8 &amp;&amp; <span class="built_in">sha256sum</span> -c SHA256SUMS.txt)</span><br><span class="line"></span><br><span class="line">: <span class="string">&quot;<span class="variable">$&#123;IMAGE:?请先设置兼容的本地 ARM64 镜像名&#125;</span>&quot;</span></span><br><span class="line">docker image inspect <span class="string">&quot;<span class="variable">$IMAGE</span>&quot;</span> --format <span class="string">&#x27;&#123;&#123;.Architecture&#125;&#125;&#x27;</span></span><br><span class="line">docker run --<span class="built_in">rm</span> --network none --gpus all --entrypoint python3 <span class="string">&quot;<span class="variable">$IMAGE</span>&quot;</span> \</span><br><span class="line">  -c <span class="string">&#x27;from importlib.metadata import version</span></span><br><span class="line"><span class="string">for p in (&quot;vllm&quot;, &quot;torch&quot;, &quot;transformers&quot;):</span></span><br><span class="line"><span class="string">    print(p, version(p))&#x27;</span></span><br></pre></td></tr></table></figure>
+
+<h3 id="启动单卡实例"><a href="#启动单卡实例" class="headerlink" title="启动单卡实例"></a>启动单卡实例</h3><p>下面保留实机的模型参数，改用示例路径、模型别名和独立网络。不要在已经常驻模型的同一台 Spark 上再起第二份。线上通过内部网络接到鉴权网关，验证容器不用发布端口。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br><span class="line">17</span><br><span class="line">18</span><br><span class="line">19</span><br></pre></td><td class="code"><pre><span class="line">docker run --<span class="built_in">rm</span> --name qwen4-check --gpus all \</span><br><span class="line">  --network none --shm-size 8g \</span><br><span class="line">  -v <span class="string">&quot;<span class="variable">$PWD</span>/qwen4-fp8:/model:ro&quot;</span> \</span><br><span class="line">  -e HF_HUB_OFFLINE=1 -e VLLM_ENGINE_READY_TIMEOUT_S=1800 \</span><br><span class="line">  -e VLLM_ENABLE_CUDA_COMPATIBILITY=0 \</span><br><span class="line">  --entrypoint vllm <span class="string">&quot;<span class="variable">$IMAGE</span>&quot;</span> serve /model \</span><br><span class="line">  --served-model-name qwen4-fp8 --host 127.0.0.1 --port 8000 \</span><br><span class="line">  --trust-remote-code --load-format safetensors \</span><br><span class="line">  --max-model-len 1048576 --gpu-memory-utilization 0.75 \</span><br><span class="line">  --max-num-seqs 8 --max-num-batched-tokens 8192 \</span><br><span class="line">  --enable-chunked-prefill --long-prefill-token-threshold 4096 \</span><br><span class="line">  --enable-prefix-caching --kv-cache-dtype nvfp4 \</span><br><span class="line">  --attention-config <span class="string">&#x27;&#123;&quot;indexer_kv_dtype&quot;:&quot;fp8&quot;&#125;&#x27;</span> \</span><br><span class="line">  --speculative-config <span class="string">&#x27;&#123;&quot;method&quot;:&quot;mtp&quot;,&quot;num_speculative_tokens&quot;:3,&quot;index_share_for_mtp_iteration&quot;:true&#125;&#x27;</span> \</span><br><span class="line">  --enable-auto-tool-choice --tool-call-parser qwen4 --reasoning-parser qwen4 \</span><br><span class="line">  --mm-encoder-attn-backend TORCH_SDPA \</span><br><span class="line">  --media-io-kwargs <span class="string">&#x27;&#123;&quot;video&quot;:&#123;&quot;num_frames&quot;:32&#125;&#125;&#x27;</span> \</span><br><span class="line">  --disable-flashinfer-autotune --no-enable-log-requests \</span><br><span class="line">  --disable-uvicorn-access-log</span><br></pre></td></tr></table></figure>
+
+<p>等引擎就绪，在另一个终端发一次实际请求。镜像里需要有 curl。检查流里能否收到正文 <code>323</code>、结束原因和 <code>[DONE]</code>。如果某个参数无法识别，先在同一镜像里查 <code>vllm serve --help=all</code> 和已安装包版本，尤其是 Qwen4 解析器、索引缓存和 MTP 配置。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line">docker <span class="built_in">exec</span> qwen4-check curl -fsSN \</span><br><span class="line">  http://127.0.0.1:8000/v1/chat/completions \</span><br><span class="line">  -H <span class="string">&#x27;Content-Type: application/json&#x27;</span> \</span><br><span class="line">  -d <span class="string">&#x27;&#123;&quot;model&quot;:&quot;qwen4-fp8&quot;,&quot;messages&quot;:[&#123;&quot;role&quot;:&quot;user&quot;,</span></span><br><span class="line"><span class="string">       &quot;content&quot;:&quot;计算 17 乘 19，只输出结果。&quot;&#125;],</span></span><br><span class="line"><span class="string">       &quot;temperature&quot;:0,&quot;max_tokens&quot;:512,&quot;stream&quot;:true&#125;&#x27;</span></span><br></pre></td></tr></table></figure>
+
+<h3 id="三处精度和四个容量参数"><a href="#三处精度和四个容量参数" class="headerlink" title="三处精度和四个容量参数"></a>三处精度和四个容量参数</h3><p>vLLM 从 <code>config.json</code> 读取 FP8 量化信息。命令中的 <code>--kv-cache-dtype nvfp4</code> 控制主 KV 缓存，<code>indexer_kv_dtype</code> 控制索引缓存。把 KV 设成 NVFP4，磁盘上的专家权重仍是 FP8。没有在同一组题上跑 BF16 权重对照，无法给出 FP8 损失了几个百分点的结论。</p>
+<table>
+<thead>
+<tr>
+<th>参数</th>
+<th align="right">取值</th>
+<th>实际控制什么</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>max-model-len</code></td>
+<td align="right">1,048,576</td>
+<td>单条序列的总长度，输入、思考和正文共同占用</td>
+</tr>
+<tr>
+<td><code>max-num-seqs</code></td>
+<td align="right">8</td>
+<td>一次调度最多处理的序列数</td>
+</tr>
+<tr>
+<td><code>max-num-batched-tokens</code></td>
+<td align="right">8,192</td>
+<td>一次调度的 token 总预算</td>
+</tr>
+<tr>
+<td><code>long-prefill-token-threshold</code></td>
+<td align="right">4,096</td>
+<td>长输入按块预填充时，限制单条长请求在一个调度步内推进的量</td>
+</tr>
+</tbody></table>
+<p>内存利用率参数设为 0.75。这次重启后引擎估算 KV 池能存 4,376,137 token，除以 1,048,576，约为 <strong>4.17 个满窗口</strong>。实测过的是一长七短。要让八条互不共享前缀的请求都占满窗口，需要 8,388,608 token，已经超出这轮估算的容量。</p>
+<h2 id="单路解码，MTP-开几步"><a href="#单路解码，MTP-开几步" class="headerlink" title="单路解码，MTP 开几步"></a>单路解码，MTP 开几步</h2><p><a target="_blank" rel="noopener" href="https://docs.vllm.ai/en/stable/features/speculative_decoding/">MTP</a> 用模型自带的预测头提前给出后续 token，再由主模型验证。这里把一次提出 3 个候选 token 简写成 MTP3。接受多少取决于生成的内容，开三步不等于每次都能多输出三个 token。</p>
+<p>第一组只改草稿配置。算术、工具参数、长数字复制各跑三遍，固定种子，单题输出上限 340 token。每轮开始前检查没有其他正在推理的请求。三套配置依次运行。</p>
+<table>
+<thead>
+<tr>
+<th>配置</th>
+<th align="right">通过</th>
+<th align="right">九次总耗时</th>
+<th align="right">每请求耗时中位数</th>
+<th align="right">含预填充的输出速率中位数</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>关闭推测解码</td>
+<td align="right">6/9</td>
+<td align="right">39.141 秒</td>
+<td align="right">1.743 秒</td>
+<td align="right">33.9 token/s</td>
+</tr>
+<tr>
+<td>MTP1</td>
+<td align="right">6/9</td>
+<td align="right">26.835 秒</td>
+<td align="right">1.279 秒</td>
+<td align="right">48.5 token/s</td>
+</tr>
+<tr>
+<td>MTP3</td>
+<td align="right">6/9</td>
+<td align="right">22.798 秒</td>
+<td align="right">1.030 秒</td>
+<td align="right">56.5 token/s</td>
+</tr>
+</tbody></table>
+<p>这组题 MTP3 比关闭草稿少用 <strong>41.8%</strong> 的时间，比 MTP1 少用 <strong>15.0%</strong>。最后一列按每次输出量除以整次请求耗时计算，包含首响。三种配置都在复制长数字时用完了输出额度。</p>
+<h2 id="换成-DFlash2-有没有收益"><a href="#换成-DFlash2-有没有收益" class="headerlink" title="换成 DFlash2 有没有收益"></a>换成 DFlash2 有没有收益</h2><p>第二组保留主模型、vLLM 镜像、上下文和调度参数，换上 <a target="_blank" rel="noopener" href="https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2/tree/162f0a55c9d0649a91eaf7d4514df15f6c5c95c8">RadixArk 的 DFlash2 草稿</a>。这版草稿没有声明辅助隐藏状态的取法，当前 vLLM 构建在选层时报错。单独验证后，候选实例用 <code>--hf-overrides &#39;{&quot;aux_hidden_state&quot;:&quot;hc_mix&quot;}&#39;</code>，草稿 KV 为 BF16。生产的 MTP3 没加这项覆盖。</p>
+<p>两边直接调用容器内的流式 Chat API，绕过网关。预热一次，串行跑 10 项，最后同时发出 4 项。题目含数字序列、Python 字典格式、模拟工具调用、纯色图片、长文本检索。两组请求逐项配对，各自共生成 3,813 token。温度 0，种子 73，XHigh，思考上限 256，总输出上限 960。</p>
+<table>
+<thead>
+<tr>
+<th>测项</th>
+<th align="right">MTP3</th>
+<th align="right">DFlash2</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>满足预设断言</td>
+<td align="right">14/14</td>
+<td align="right">14/14</td>
+</tr>
+<tr>
+<td>前十项串行</td>
+<td align="right">46.129 秒</td>
+<td align="right">64.536 秒</td>
+</tr>
+<tr>
+<td>四道较长生成题，单路解码中位数</td>
+<td align="right"><strong>68.66 token/s</strong></td>
+<td align="right">58.78 token/s</td>
+</tr>
+<tr>
+<td>三个工具请求，首次可见输出中位数</td>
+<td align="right">1.280 秒</td>
+<td align="right">1.806 秒</td>
+</tr>
+<tr>
+<td>28,731 token 检索，首次输入的首响</td>
+<td align="right">5.326 秒</td>
+<td align="right">8.113 秒</td>
+</tr>
+<tr>
+<td>同一检索再次输入的首响</td>
+<td align="right">0.292 秒</td>
+<td align="right">0.339 秒</td>
+</tr>
+<tr>
+<td>最后四路同时发出，全部完成</td>
+<td align="right">17.877 秒</td>
+<td align="right"><strong>17.511 秒</strong></td>
+</tr>
+<tr>
+<td>四路合计输出速率</td>
+<td align="right">69.1 token/s</td>
+<td align="right"><strong>70.6 token/s</strong></td>
+</tr>
+<tr>
+<td><strong>整组耗时</strong></td>
+<td align="right"><strong>64.006 秒</strong></td>
+<td align="right"><strong>82.047 秒</strong></td>
+</tr>
+</tbody></table>
+<p>单路解码速度按首个有效片段到末个片段之间的时间估算，分子用输出 token 数减一。四路合计用四条请求的总输出除以这组从发出到全部完成的时间。</p>
+<p>DFlash2 在最后四路追回了 0.366 秒，前十项却多花了 18.407 秒。编程 Agent 往往要等上一步工具返回才能发下一条请求，串行部分更接近日常工作。整组 DFlash2 多用 <strong>28.2%</strong>，保留 MTP3。</p>
+<p>这里还有个影响复测的变量。MTP3 复用了编译缓存，第一次测为 65.844 秒，表里用的是加独立缓存盐后的第二次。DFlash2 从空编译缓存开始，预热和正式推理期间仍有即时编译提示。MTP3 运行时还进来一条业务请求。换成两个都充分预热的实例，差距可能变化。这次没有在同权重下跑 SGLang。</p>
+<h2 id="百万上下文，慢在哪里"><a href="#百万上下文，慢在哪里" class="headerlink" title="百万上下文，慢在哪里"></a>百万上下文，慢在哪里</h2><p>把五个独立编号放进多段重复材料，要求模型按出现顺序完整返回。经过实际网关和客户端路由，第一次输入和第二次输入完全一致。另做两组短请求，一组在长请求开始 12 秒后发出，一组等长测结束再发。</p>
+<table>
+<thead>
+<tr>
+<th>输入与并发</th>
+<th>验收结果</th>
+<th align="right">首响</th>
+<th align="right">整次请求耗时</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>1,045,121 token，第一次</td>
+<td>5 个编号及顺序全对</td>
+<td align="right">274.481 秒</td>
+<td align="right">276.353 秒</td>
+</tr>
+<tr>
+<td>同一输入立即重发</td>
+<td>5 个编号及顺序全对</td>
+<td align="right">1.593 秒</td>
+<td align="right">2.920 秒</td>
+</tr>
+<tr>
+<td>长请求期间并发 7 条短题</td>
+<td>7/7</td>
+<td align="right">4.423～12.241 秒</td>
+<td align="right">4.959～12.717 秒</td>
+</tr>
+<tr>
+<td>长测后并发 4 条短题</td>
+<td>4/4</td>
+<td align="right">0.676～1.114 秒</td>
+<td align="right">0.781～1.192 秒</td>
+</tr>
+</tbody></table>
+<p>长题首响计首段思考或正文，短题计首段正文。两个短题组的并发数不同，表里保留各自的范围。百万输入只做了定点检索，不能据此推断模型能通读百万 token 的工程代码并正确修改。</p>
+<p>第一次总耗时里，首响之后只剩 <strong>1.872 秒</strong>。哪怕把这部分再缩短一半，也只省下不到一秒。长会话更值得做的是保住<a target="_blank" rel="noopener" href="https://docs.vllm.ai/en/stable/features/automatic_prefix_caching/">前缀缓存</a>。固定工具定义的顺序，把每轮变化的时间、执行结果和日志增量放在稳定内容之后。调用前如果重排了历史，前面已经算过的部分就可能需要重算。</p>
+<p>客户端还保留了 524,288 token 的自动压缩点。实际观察到一次历史从 524,309 降到 39,917 token。服务端支持百万窗口，客户端仍然可以更早压缩，两项设置互不冲突。</p>
+<h2 id="答错、想太久和反复查进度，分开处理"><a href="#答错、想太久和反复查进度，分开处理" class="headerlink" title="答错、想太久和反复查进度，分开处理"></a>答错、想太久和反复查进度，分开处理</h2><h3 id="复制-101-位数字，先看最后还有多少-token"><a href="#复制-101-位数字，先看最后还有多少-token" class="headerlink" title="复制 101 位数字，先看最后还有多少 token"></a>复制 101 位数字，先看最后还有多少 token</h3><p>前面三组都没答对的复制题，每次都用完 340 token。保持总上限，通过 Chat 接口传入 <code>thinking_token_budget</code>。思考上限设为 64，三次都得到完整数字，每次总输出 167 token。上限改成 128，三次也都正确，每次总输出 231 token。两边扣掉思考后恰好都用了 103 token。</p>
+<p>为避免凭一道题下结论，另取 13 对请求，默认 XHigh 和限制思考为 256 token 交错执行。</p>
+<table>
+<thead>
+<tr>
+<th>任务</th>
+<th align="right">默认 XHigh</th>
+<th align="right">XHigh 加 256 上限</th>
+<th align="right">两侧答对数</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>整数序列</td>
+<td align="right">67.198 秒</td>
+<td align="right">56.608 秒</td>
+<td align="right">各 7/7</td>
+</tr>
+<tr>
+<td>复述</td>
+<td align="right">9.919 秒</td>
+<td align="right">9.962 秒</td>
+<td align="right">各 3/3</td>
+</tr>
+<tr>
+<td>严格 JSON 输出</td>
+<td align="right">11.437 秒</td>
+<td align="right">11.517 秒</td>
+<td align="right">各 2/3</td>
+</tr>
+<tr>
+<td>合计</td>
+<td align="right">88.554 秒</td>
+<td align="right">78.087 秒</td>
+<td align="right">各 12/13</td>
+</tr>
+</tbody></table>
+<p>整组省了 11.8%，收益几乎全在整数序列。严格 JSON 仍有一道题没通过，复述也没更快。网关支持针对单条 Chat 请求传入思考预算，日常代码任务保留 XHigh，没有设全局 256 上限。</p>
+<h3 id="流式工具名少了半截"><a href="#流式工具名少了半截" class="headerlink" title="流式工具名少了半截"></a>流式工具名少了半截</h3><p>用两段流式数据回放一次函数调用，第一段给 <code>get_</code>，第二段给 <code>weather</code>。旧链路拼完只剩 <code>weather</code>。LiteLLM 从 1.115.1 升到 1.116.0 后，实测拿到了 <code>get_weather</code>，完整函数名重复发送和后续名称为空的用例也通过了。升级前先在隔离的数据库副本上做恢复和迁移验证。</p>
+<p>这类问题查的是工具名、参数和返回值能否往返。另有一类情况是工具每次都调用成功，模型却不断读取同一份日志。</p>
+<h3 id="查询退出了，构建还在跑吗"><a href="#查询退出了，构建还在跑吗" class="headerlink" title="查询退出了，构建还在跑吗"></a>查询退出了，构建还在跑吗</h3><p>例如读取构建进度的脚本退出码是 0，最后一行写着 99%。它只能说明这次读到了日志。构建可能还在运行，也可能早已中止。等容器退出的命令返回 124 时，同样需要区分等待超时和容器自身的退出码。</p>
+<table>
+<thead>
+<tr>
+<th>最新证据</th>
+<th>下一步</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>原进程仍在，暂时没新输出</td>
+<td>复用已有会话，空输入等结果，有更短期限时优先遵守</td>
+</tr>
+<tr>
+<td>有新的工作进程心跳</td>
+<td>记录运行中，等状态变化</td>
+</tr>
+<tr>
+<td>原作业确认非零退出</td>
+<td>读取失败位置，检查已写入的内容</td>
+</tr>
+<tr>
+<td>原作业退出为 0，要求的产物也通过检查</td>
+<td>进入下一阶段</td>
+</tr>
+<tr>
+<td>只有旧进度、查不到容器或等待超时</td>
+<td>记为未知，先确认原作业，避免重复提交</td>
+</tr>
+</tbody></table>
+<p>网关识别出匹配的长等待且没有新增输出时，提示客户端在原进程上最多等 290 秒，进程提前结束即可返回。两个 79 秒的计时命令，一边等 60 秒后又查了一次，另一边一次就拿到了结果。省下一轮模型和工具往返，作业仍然跑了 79 秒。</p>
+<p>另外做了两层检查。网关只检查最近 40 条记录里能配对的单工具调用、参数和返回。静态读取或两到四步的读取序列连续三轮没有变化，或识别到的写操作完整重复两轮，下一次请求返回 HTTP 400 和 <code>tool_cycle</code>。新用户回合、参数变化或结果变化会重新判断。客户端只对指定项目增加了执行前和执行后检查，写操作先登记，返回值只保留摘要。两层规则各自生效，已有长会话是否热加载客户端规则还要看实际工具事件。历史被截断、并行工具交错，以及命令改写后语义相同的情况仍可能漏过。</p>
+<h2 id="上线后的验收"><a href="#上线后的验收" class="headerlink" title="上线后的验收"></a>上线后的验收</h2><table>
+<thead>
+<tr>
+<th>检查项</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>状态判断</td>
+<td>固定的 6 个合成样本从 4 个正确提高到 6 个，补充 4 个也都正确。原先两次误判都把证据不足当作运行中</td>
+</tr>
+<tr>
+<td>等待参数</td>
+<td>8 个模拟剩余时间为 70～250 秒的场景，单次等待足够覆盖的从 0 个变成 8 个</td>
+</tr>
+<tr>
+<td>重复拦截</td>
+<td>Chat Completions 与 Responses 各测 3 组，6 组都按预期拦截。变更结果、新用户回合 2 组放行</td>
+</tr>
+<tr>
+<td>真实入口</td>
+<td>流式回复、工具名和参数、工具结果回填、图片与短视频输入均通过对应测试</td>
+</tr>
+<tr>
+<td>实际长会话</td>
+<td>恢复后截取 18 次 XHigh 请求，输入约 19.4 万～20.1 万 token，全部返回 200。中位首响 1.012 秒，中位生成约 65 token/s，整次请求中位数 4.694 秒</td>
+</tr>
+</tbody></table>
+<p>实际长会话这一组从模型恢复开始统计，包含最后一轮网关调整前的请求。首条冷请求的首响仍需 94.125 秒。随后两次实际长等待都命中了新提示，并复用了原进程。之前另一阶段同一会话的中位生成速度为 64.3 token/s，输入长度和输出量不同，无法从两组数据里确认解码又提速了多少。</p>
+<p>单机维护也有代价。两次更换候选引擎，原服务各中断约 12 分 40 秒和 7 分 56 秒，同一会话留下 36 条和 20 条 HTTP 503 记录，其中包含自动重试。另有一次测试入口返回 502，复测通过，原因没定位。验收时模型、网关、LiteLLM、管理端、数据库五个容器都健康，未见 OOM，当前引擎抢占计数为零。</p>
+<p>这次留着原模型容器，候选测试结束后直接恢复原容器，恢复动作本身就用了约 158 秒。下次在这台机器上换模型，先暂停新任务，等在途请求和等待队列清空，留好原容器和编译缓存，再停旧实例。恢复后先跑一条带历史的真实请求，再测工具返回和短请求延迟。对这类长会话，健康检查刚转绿时和第一段历史处理完以后，使用体验差了整整一分多钟。</p>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>文章作者: </span><span class="post-copyright-info"><a href="https://bsligm.zone">李广明</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>文章链接: </span><span class="post-copyright-info"><a href="https://bsligm.zone/2026/12/30/dgx-spark-gb10-vllm-qwen4-35b-a3b-fp8/">https://bsligm.zone/2026/12/30/dgx-spark-gb10-vllm-qwen4-35b-a3b-fp8/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>版权声明: </span><span class="post-copyright-info">本博客所有文章除特别声明外，均采用 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener noreferrer">CC BY-NC-SA 4.0</a> 许可协议。转载请注明来源 <a href="https://bsligm.zone" target="_blank" rel="noopener noreferrer">李广明的技术博客</a>！</span></div></div><div class="tag_share"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/DGX-Spark/">DGX Spark</a><a class="post-meta__tags" href="/tags/vLLM/">vLLM</a><a class="post-meta__tags" href="/tags/%E5%A4%A7%E6%A8%A1%E5%9E%8B%E6%8E%A8%E7%90%86/">大模型推理</a><a class="post-meta__tags" href="/tags/Qwen4/">Qwen4</a><a class="post-meta__tags" href="/tags/FP8/">FP8</a></div><div class="post-share"><div class="social-share" data-image="/img/cover/gb10-qwen4-fp8.svg" data-sites="facebook,x,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.6/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.6/sharejs/dist/js/social-share.min.js" defer></script></div></div><nav class="pagination-post" id="pagination"><a class="pagination-related full-width" href="/2026/12/28/Pro6000-MIG%E5%88%87%E5%88%86%E5%90%8E%E7%9A%84%E5%85%B7%E8%BA%AB%E6%8E%A8%E7%90%86%E4%BC%98%E5%8C%96/" title="Pro 6000 做 MIG 切分后的具身推理优化"><img class="cover" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/img/cover/pro6000-mig.jpg" onerror="onerror=null;src='/img/404.jpg'" alt="cover of next post" decoding="async" loading="lazy"><div class="info text-right"><div class="info-1"><div class="info-item-1">下一篇</div><div class="info-item-2">Pro 6000 做 MIG 切分后的具身推理优化</div></div><div class="info-2"><div class="info-item-1">宿主是公司的 pro6k，八张 RTX PRO 6000 Blackwell Server Edition，双 Xeon Gold 6530 共 64 核 128 线程，约 503 GiB 内存，跑 Proxmox VE 并在双节点集群里。边缘推理原本一台 VM 独占一张卡，四台就是四张卡。目标是让一台卡带四台。 切分做了什么选中的是 GPU7，八张里唯一启用 MIG 的一张，PCIe 地址 0000:d0:00.0，位于 NUMA 节点 1，GPU UUID GPU-f9503d52-0a00-633f-4ff0-dbe9e4f3499c。这张卡是 10 月 26 日从 VM667 移交给 VM605 的，所以后续的 MIG 切分不涉及再停 VM667 取卡。 切分规格是四个独立的 MIG 硬分区，每区 MIG 1g.24gb+gfx，profile ID 47，每区一个计算实例 ID 0。对应的 vGPU 规格是 DC-1-24Q / type1561，不是原来的普通分时 DC-24Q / type1534，更不是每台独占整张 96Q。四台 VM605 到 608 各拿一个分...</div></div></div></a></nav><div class="relatedPosts"><div class="headline"><i class="fas fa-thumbs-up fa-fw"></i><span>相关推荐</span></div><div class="relatedPosts-list"><a class="pagination-related" href="/2026/11/19/DGX-Spark-vLLM%E9%83%A8%E7%BD%B2%E4%B8%8E%E5%A4%9AAgent%E6%8E%A5%E5%85%A5/" title="DGX Spark 本地推理与 Agent 接入"><img class="cover" no-lazyload src="/img/cover/dgx-spark-vllm.jpg" alt="cover" decoding="async" loading="lazy"><div class="info text-center"><div class="info-1"><div class="info-item-1"><i class="far fa-calendar-alt fa-fw"></i> 2026-11-19</div><div class="info-item-2">DGX Spark 本地推理与 Agent 接入</div></div><div class="info-2"><div class="info-item-1">我买 DGX Spark 主要是给手上的 Agent 跑本地模型。实机上接了 Codex 和 WorkBuddy。短问题能答之后，还有工具调用、长历史和会话压缩要在客户端对一遍。 vLLM 跑模型，LiteLLM 接不同协议。Claude Code 和 dsh 做了协议和配置检查。并发目前有单路、双路的持续样本，三路留待复测。 机器与环境本次用的是 GB10、Ubuntu 24.04.5 LTS / aarch64 和 580.178.04 驱动。NVIDIA 官方规格 是 128 GB 统一内存，20 个 Arm 核心（10 个 Cortex-X925、10 个 Cortex-A725）。本机监控口径约 121 GiB，模型常驻时占用约 111 GiB，这份内存预算只能保留一个常驻模型。部署前还要检查镜像是否有 arm64 产物，我第一轮就遇到过仅提供 x86 镜像的组件。 有线与无线并存时，默认路由曾因无线重连改变。固定路由优先级后，用实际推理请求回测连通性。运行时把 KV 缓存、队列深度、内存压力和温度放在一起看，便于区分请求拥塞与宿主资源压力。 部署形态服务拆成五个组件：...</div></div></div></a><a class="pagination-related" href="/2026/12/27/%E4%BC%81%E4%B8%9A%E7%BA%A7%E6%9C%AC%E5%9C%B0%E9%9B%86%E7%BE%A4%E7%9A%84%E6%8E%A8%E7%90%86%E6%A1%86%E6%9E%B6%E9%80%89%E5%9E%8B%E4%B8%8EKV%E5%8D%B8%E8%BD%BD%E5%8F%8ASLA/" title="企业级本地集群的推理框架选型与 KV 卸载及 SLA"><img class="cover" no-lazyload src="/img/cover/kv-offload.jpg" alt="cover" decoding="async" loading="lazy"><div class="info text-center"><div class="info-1"><div class="info-item-1"><i class="far fa-calendar-alt fa-fw"></i> 2026-12-27</div><div class="info-item-2">企业级本地集群的推理框架选型与 KV 卸载及 SLA</div></div><div class="info-2"><div class="info-item-1">框架怎么选企业本地集群的候选是四个：vLLM、SGLang、TensorRT-LLM、LMDeploy。选择依据是模型覆盖、硬件、量化格式和运维生态，不是单次 benchmark 的 token 数。    框架 定位 硬件 关键能力    vLLM 研究到生产的通用主线，模型族最广 NVIDIA、AMD、Intel XPU、CPU，TPU 与昇腾走插件 Model Runner V2、前缀缓存、chunked prefill、投机解码、PD 分离、HiCache、结构化输出   SGLang 前缀复用与复杂编排见长 NVIDIA、AMD、昇腾、Intel，另有 sglang-jax Rust prefix-cache core、RadixAttention、HiCache 分层、PD 角色运行时切换、异构 TP/DCP   TensorRT-LLM NVIDIA 专用运行时 只支持 NVIDIA GPU + Linux PyTorch 为唯一执行后端、NVIDIA 内核、NIXL/UCX 分离式 serving   LMDeploy TurboMind 与 PyTorch 双引...</div></div></div></a><a class="pagination-related" href="/2026/12/26/%E5%A4%A7%E6%A8%A1%E5%9E%8B%E9%83%A8%E7%BD%B2%E7%9A%84%E5%B9%B6%E8%A1%8C%E7%AD%96%E7%95%A5%E9%80%89%E5%9E%8B/" title="大模型部署的并行策略选型"><img class="cover" no-lazyload src="/img/cover/parallel-strategy.jpg" alt="cover" decoding="async" loading="lazy"><div class="info text-center"><div class="info-1"><div class="info-item-1"><i class="far fa-calendar-alt fa-fw"></i> 2026-12-26</div><div class="info-item-2">大模型部署的并行策略选型</div></div><div class="info-2"><div class="info-item-1">显存预算总显存 = 权重 + KV cache + 开销（激活、CUDA graph、框架，约 15%~20%）。 权重 = 参数量 × 每参数字节：BF16 为 2，FP8 为 1，INT4 约 0.5~0.6。经验值 FP16 约 2 GB / 10 亿参数，4-bit 约 0.5 GB / 10 亿参数。 KV = 2 × 层数 × KV 头数 × head_dim × 并发数 × 序列长 × 字节数。 三条约束：MoE 按总参数占显存而非激活参数（gpt-oss-120b 总 117B、激活 5.1B，checkpoint 65.2 GB）；长上下文高并发时 KV 与权重同量级（Llama 3.3 70B 权重 140 GB，8K × 64 并发的 KV 为 137 GB）；量化非等比省显存（70B 的 4-bit 理论 35 GB，实际 40~45 GB）。 六种并行策略   并行 切分对象 解决什么 通信 约束    DP 数据并行 请求 / batch，权重复制 集群吞吐、并发容量 训练每步梯度 all-reduce；推理近乎为零 模型须单卡放得下   TP 张量并...</div></div></div></a><a class="pagination-related" href="/2026/10/11/%E6%8A%8A%E5%AE%B6%E9%87%8C%E7%9A%84%E7%AE%97%E5%8A%9B%E5%85%A8%E6%8E%8F%E5%87%BA%E6%9D%A5WeKnora%E6%A8%A1%E5%9E%8B%E4%BF%9D%E9%9A%9C%E5%AE%9E%E5%BD%95/" title="WeKnora 的本地模型路由"><img class="cover" no-lazyload src="/img/cover/gpu-pool.jpg" alt="cover" decoding="async" loading="lazy"><div class="info text-center"><div class="info-1"><div class="info-item-1"><i class="far fa-calendar-alt fa-fw"></i> 2026-10-11</div><div class="info-item-2">WeKnora 的本地模型路由</div></div><div class="info-2"><div class="info-item-1">WeKnora 迁回本地以后，NAS 一跑视频，嵌入就容易等。台式机也会拿去试串流。我在知识库和几台机器之间加了一个路由，换机器时只改这一处。 后来我让 WeKnora 只找一个推理入口，用名字区分嵌入和生成。哪台当主力、哪台临时接班，在路由里改。下面两次换后端，正好一个是跑不动了自动换，一个是我准备把卡拿去用。 四台机器怎么分活   算力 当时的分工    P100 高频嵌入，空闲时给视频处理   Mac mini 嵌入回退   台式机 短对话和长文生成   DGX Spark 大上下文任务，独立供给   嵌入负责把文本转成可检索的向量，长文生成负责产出摘要或答案。这两类调用拆开，是为了避免长请求把大量小请求堵在同一队列里。调用侧用逻辑模型名区分任务，路由先选主池，再用候选模型的上下文预算检查能否接单。异构算力能不能互为备份，最终取决于候选是否满足这次请求的模型接口和输入约束。特别是嵌入，向量维度相同也不能混用不同的向量空间。移植这套做法时，主备嵌入还应对齐模型权重和预处理，并用固定查询读回检索结果。这里没有给出跨硬件的向量等价测试。 文档导入和检索都要发嵌入请求，生成队列里一...</div></div></div></a></div></div><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> 评论</span></div></div><div class="comment-wrap"><div><div id="giscus-wrap"></div></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="card-widget card-info text-center"><div class="avatar-img"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/img/avatar.jpg" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar"/></div><div class="author-info-name">李广明</div><div class="author-info-description">做 AI 基础设施，主要是具身智能研发环境和模型推理。</div><div class="site-data"><a href="/archives/"><div class="headline">文章</div><div class="length-num">30</div></a><a href="/tags/"><div class="headline">标签</div><div class="length-num">78</div></a><a href="/categories/"><div class="headline">分类</div><div class="length-num">16</div></a></div><a id="card-info-btn" target="_blank" rel="noopener" href="https://github.com/opsbsligm"><i class="fab fa-github"></i><span>Follow Me</span></a><div class="card-info-social-icons"><a class="social-icon" href="https://github.com/opsbsligm" target="_blank" title="GitHub" rel="noopener noreferrer"><i class="fab fa-github"></i></a></div></div><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>目录</span><span class="toc-percentage"></span></div><div class="toc-content"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%80%E4%BB%BD-35B-%E7%9A%84-FP8-%E6%9D%83%E9%87%8D%EF%BC%8C%E4%B8%BA%E4%BB%80%E4%B9%88%E6%9C%89-56-GiB"><span class="toc-number">1.</span> <span class="toc-text">一份 35B 的 FP8 权重，为什么有 56 GiB</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E9%83%A8%E7%BD%B2%E7%8E%AF%E5%A2%83%E4%B8%8E%E5%90%AF%E5%8A%A8%E5%8F%82%E6%95%B0"><span class="toc-number">2.</span> <span class="toc-text">部署环境与启动参数</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E5%85%88%E5%9B%BA%E5%AE%9A%E6%A8%A1%E5%9E%8B%E7%89%88%E6%9C%AC"><span class="toc-number">2.1.</span> <span class="toc-text">先固定模型版本</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E5%90%AF%E5%8A%A8%E5%8D%95%E5%8D%A1%E5%AE%9E%E4%BE%8B"><span class="toc-number">2.2.</span> <span class="toc-text">启动单卡实例</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E4%B8%89%E5%A4%84%E7%B2%BE%E5%BA%A6%E5%92%8C%E5%9B%9B%E4%B8%AA%E5%AE%B9%E9%87%8F%E5%8F%82%E6%95%B0"><span class="toc-number">2.3.</span> <span class="toc-text">三处精度和四个容量参数</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%8D%95%E8%B7%AF%E8%A7%A3%E7%A0%81%EF%BC%8CMTP-%E5%BC%80%E5%87%A0%E6%AD%A5"><span class="toc-number">3.</span> <span class="toc-text">单路解码，MTP 开几步</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E6%8D%A2%E6%88%90-DFlash2-%E6%9C%89%E6%B2%A1%E6%9C%89%E6%94%B6%E7%9B%8A"><span class="toc-number">4.</span> <span class="toc-text">换成 DFlash2 有没有收益</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E7%99%BE%E4%B8%87%E4%B8%8A%E4%B8%8B%E6%96%87%EF%BC%8C%E6%85%A2%E5%9C%A8%E5%93%AA%E9%87%8C"><span class="toc-number">5.</span> <span class="toc-text">百万上下文，慢在哪里</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E7%AD%94%E9%94%99%E3%80%81%E6%83%B3%E5%A4%AA%E4%B9%85%E5%92%8C%E5%8F%8D%E5%A4%8D%E6%9F%A5%E8%BF%9B%E5%BA%A6%EF%BC%8C%E5%88%86%E5%BC%80%E5%A4%84%E7%90%86"><span class="toc-number">6.</span> <span class="toc-text">答错、想太久和反复查进度，分开处理</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E5%A4%8D%E5%88%B6-101-%E4%BD%8D%E6%95%B0%E5%AD%97%EF%BC%8C%E5%85%88%E7%9C%8B%E6%9C%80%E5%90%8E%E8%BF%98%E6%9C%89%E5%A4%9A%E5%B0%91-token"><span class="toc-number">6.1.</span> <span class="toc-text">复制 101 位数字，先看最后还有多少 token</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E6%B5%81%E5%BC%8F%E5%B7%A5%E5%85%B7%E5%90%8D%E5%B0%91%E4%BA%86%E5%8D%8A%E6%88%AA"><span class="toc-number">6.2.</span> <span class="toc-text">流式工具名少了半截</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E6%9F%A5%E8%AF%A2%E9%80%80%E5%87%BA%E4%BA%86%EF%BC%8C%E6%9E%84%E5%BB%BA%E8%BF%98%E5%9C%A8%E8%B7%91%E5%90%97"><span class="toc-number">6.3.</span> <span class="toc-text">查询退出了，构建还在跑吗</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%8A%E7%BA%BF%E5%90%8E%E7%9A%84%E9%AA%8C%E6%94%B6"><span class="toc-number">7.</span> <span class="toc-text">上线后的验收</span></a></li></ol></div></div></div></div></main><footer id="footer"><div class="footer-other"><div class="footer-copyright"><span class="copyright">&copy;&nbsp;2021 - 2026 By 李广明</span><span class="framework-info"><span>框架 </span><a target="_blank" rel="noopener" href="https://hexo.io">Hexo 8.1.2</a><span class="footer-separator">|</span><span>主题 </span><a target="_blank" rel="noopener" href="https://github.com/LumiDesk/hexo-theme-tessera">Tessera 1.1.3</a></span></div></div></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="darkmode" type="button" title="日间和夜间模式切换"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="单栏和双栏切换"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="设置"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" title="目录"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="前往评论"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="回到顶部"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=1.1.3"></script><script src="/js/main.js?v=1.1.3"></script><script src="https://cdn.jsdelivr.net/npm/vanilla-lazyload@19.1.3/dist/lazyload.iife.min.js"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const getGiscusTheme = theme => theme === 'dark' ? 'dark' : 'light'
+
+  const createScriptElement = config => {
+    const ele = document.createElement('script')
+    Object.entries(config).forEach(([key, value]) => {
+      ele.setAttribute(key, value)
+    })
+    return ele
+  }
+
+  const loadGiscus = (el = document, key) => {
+    const mappingConfig = isShuoshuo
+      ? { 'data-mapping': 'specific', 'data-term': key }
+      : { 'data-mapping': (option && option['data-mapping']) || 'pathname' }
+
+    const giscusConfig = {
+      src: 'https://giscus.app/client.js',
+      'data-repo': 'bsligm/blog-giscus',
+      'data-repo-id': 'R_kgDOV1NODA',
+      'data-category-id': 'DIC_kwDOV1NODM4DLkCW',
+      'data-theme': getGiscusTheme(document.documentElement.getAttribute('data-theme')),
+      'data-reactions-enabled': '1',
+      crossorigin: 'anonymous',
+      async: true,
+      ...option,
+      ...mappingConfig
+    }
+
+    const scriptElement = createScriptElement(giscusConfig)
+
+    el.querySelector('#giscus-wrap').appendChild(scriptElement)
+
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyGiscus = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+  }
+
+  const changeGiscusTheme = theme => {
+    const iframe = document.querySelector('#giscus-wrap iframe')
+    if (iframe) {
+      const message = {
+        giscus: {
+          setConfig: {
+            theme: getGiscusTheme(theme)
+          }
+        }
+      }
+      iframe.contentWindow.postMessage(message, 'https://giscus.app')
+    }
+  }
+
+  btf.addGlobalFn('themeChange', changeGiscusTheme, 'giscus')
+
+  if (isShuoshuo) {
+    'Giscus' === 'Giscus'
+      ? window.shuoshuoComment = { loadComment: loadGiscus }
+      : window.loadOtherComment = loadGiscus
+    return
+  }
+
+  if ('Giscus' === 'Giscus' || !false) {
+    if (false) btf.loadComment(document.getElementById('giscus-wrap'), loadGiscus)
+    else loadGiscus()
+  } else {
+    window.loadOtherComment = loadGiscus
+  }
+})()</script></div><script defer="defer" src="/js/rightmenu.js?v=1.1.3"></script><script defer="defer" id="bg3d" data-mobile="false" data-zindex="-1" data-opacity="1" src="/js/bg3d.js?v=1.1.3"></script><script src="https://cdn.jsdelivr.net/npm/pjax@0.2.8/pjax.min.js" defer="defer"></script><script>document.addEventListener('DOMContentLoaded', () => {
+  const pjaxSelectors = ["meta[property=\"og:image\"]","meta[property=\"og:title\"]","meta[property=\"og:url\"]","meta[property=\"og:description\"]","link[rel=\"canonical\"]","head > title","#config-diff","#body-wrap","#rightside-config-hide","#rightside-config-show",".js-pjax"]
+
+  window.pjax = new Pjax({
+    elements: 'a:not([target="_blank"])',
+    selectors: pjaxSelectors,
+    cacheBust: false,
+    analytics: false,
+    scrollRestoration: false
+  })
+
+  const triggerPjaxFn = (val) => {
+    if (!val) return
+    Object.values(val).forEach(fn => {
+      try {
+        fn()
+      } catch (err) {
+        console.debug('Pjax callback failed:', err)
+      }
+    })
+  }
+
+  document.addEventListener('pjax:send', () => {
+    // removeEventListener
+    btf.removeGlobalFnEvent('pjaxSendOnce')
+    btf.removeGlobalFnEvent('themeChange')
+
+    triggerPjaxFn(window.globalFn.pjaxSend)
+  })
+
+  document.addEventListener('pjax:complete', () => {
+    btf.removeGlobalFnEvent('pjaxCompleteOnce')
+    document.querySelectorAll('script[data-pjax]').forEach(item => {
+      const newScript = document.createElement('script')
+      const content = item.text || item.textContent || item.innerHTML || ""
+      Array.from(item.attributes).forEach(attr => newScript.setAttribute(attr.name, attr.value))
+      newScript.appendChild(document.createTextNode(content))
+      item.parentNode.replaceChild(newScript, item)
+    })
+
+    triggerPjaxFn(window.globalFn.pjaxComplete)
+  })
+
+  document.addEventListener('pjax:error', e => {
+    if (e.request.status === 404) {
+      true
+        ? pjax.loadUrl('/404.html')
+        : window.location.href = e.request.responseURL
+    }
+  })
+})</script><script async data-pjax src="//busuanzi.ibruce.info/busuanzi/2.3/busuanzi.pure.mini.js"></script><div id="local-search"><div class="search-dialog"><nav class="search-nav"><span class="search-dialog-title">搜索</span><i class="fas fa-spinner fa-pulse" id="loading-status" hidden="hidden"></i><button class="search-close-button"><i class="fas fa-times"></i></button></nav><div class="text-center" id="loading-database"><i class="fas fa-spinner fa-pulse"></i><span>  数据加载中</span></div><div class="local-search-input"><input placeholder="搜索文章…" type="text"/></div><hr/><div id="local-search-results"></div><div class="ais-Pagination" id="local-search-pagination" style="display:none;"><ul class="ais-Pagination-list"></ul></div><div id="local-search-stats"></div></div><div id="search-mask"></div><script src="/js/search/local-search.js?v=1.1.3"></script></div></div></body></html>

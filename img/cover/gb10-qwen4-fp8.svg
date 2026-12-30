@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720" role="img" aria-labelledby="title desc">
+  <title id="title">GB10 上的 Qwen4 35B A3B</title>
+  <desc id="desc">33 份权重文件共 56.03 GiB，其中专家 FP8 占 30.75 GiB，PLE 嵌入表 FP8 占 19.07 GiB，BF16 占 6.19 GiB，另有少量其他数据。</desc>
+  <defs>
+    <radialGradient id="board" cx="76%" cy="42%" r="78%"><stop stop-color="#144755"/><stop offset=".66" stop-color="#0b202f"/><stop offset="1" stop-color="#081622"/></radialGradient>
+    <linearGradient id="die" x2=".8" y2="1"><stop stop-color="#305963"/><stop offset="1" stop-color="#071620"/></linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1.5" fill="#a4f5f6" opacity=".17"/></pattern>
+    <pattern id="pins" width="16" height="22" patternUnits="userSpaceOnUse"><rect width="7" height="22" rx="2" fill="#ccbd8e"/></pattern>
+    <g id="edge"><rect x="-112" y="-154" width="224" height="22" fill="url(#pins)"/><path d="M-98-156v-38l-62-62v-122m108 222v-55l-47-47v-139m94 241v-164m51 164v-82l56-56v-112m-8 250v-42l147-147v-98" fill="none" stroke="#70cabb" stroke-width="3" opacity=".38"/><g fill="#69b7b4"><circle cx="-5" cy="-320" r="6"/><circle cx="-98" cy="-194" r="5"/><circle cx="46" cy="-238" r="5"/></g></g>
+  </defs>
+  <path fill="url(#board)" d="M0 0h1280v720H0z"/>
+  <path fill="url(#grid)" d="M0 0h1280v720H0z"/>
+  <g transform="translate(945 307) scale(.90) rotate(-12)">
+    <use href="#edge"/><use href="#edge" transform="rotate(90)"/><use href="#edge" transform="rotate(180)"/><use href="#edge" transform="rotate(270)"/>
+    <rect x="-140" y="-140" width="280" height="280" rx="17" fill="#0a1a29" stroke="#629a9b" stroke-width="3"/>
+    <rect x="-117" y="-117" width="234" height="234" rx="12" fill="url(#die)" stroke="#72cec3" stroke-width="2"/>
+    <path d="M-95-70v-25h25M70 95h25V70" stroke="#bafa6f" stroke-width="5" fill="none"/>
+    <text y="20" fill="#effffd" font-family="Helvetica,Arial,sans-serif" font-size="66" font-weight="700" text-anchor="middle">GB10</text>
+  </g>
+  <g font-family="Helvetica,Arial,sans-serif">
+    <text x="100" y="204" font-size="29" font-weight="bold" letter-spacing="5" fill="#bafa6f">DGX SPARK  /  vLLM</text>
+    <text x="92" y="317" font-size="125" font-weight="bold" letter-spacing="-6" fill="#f3fffe">Qwen4</text>
+    <text x="100" y="380" font-size="58" font-weight="bold" fill="#c1dae6">35B A3B · FP8</text>
+    <text x="101" y="440" font-size="27" letter-spacing="3" fill="#a3bdc9">33 SHARDS  /  56.03 GiB</text>
+    <path d="M102 472H694.7" stroke="#bafa6f" stroke-width="28"/>
+    <path d="M694.7 472H1062.3" stroke="#50dbc9" stroke-width="28"/>
+    <path d="M1062.3 472H1182" stroke="#ffa867" stroke-width="28"/>
+    <g font-family="Menlo,Consolas,monospace" font-size="24" font-weight="bold">
+      <text x="102" y="523" fill="#bafa6f">EXPERTS · 30.75</text>
+      <text x="695" y="523" fill="#50dbc9">PLE · 19.07</text>
+      <text x="1182" y="523" text-anchor="end" fill="#ffa867">REST · 6.21</text>
+    </g>
+  </g>
+</svg>
